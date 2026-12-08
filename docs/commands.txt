@@ -41,6 +41,14 @@ python dataset_example/extract_latent_optimized.py \
     --resize_batch_size 48 \
     --profile
 
+CUDA_VISIBLE_DEVICES=0 python dataset_example/extract_latent_optimized_v2.py \
+    --droid_hf_path /cephfs/shared/droid_hf/droid_1.0.1 \
+    --droid_output_path dataset_example/droid_subset \
+    --svd_path /cephfs/shared/llm/stable-video-diffusion-img2vid \
+    --batch_size 128 \
+    --precision fp16 \
+    --split train
+
 python dataset_meta_info/create_meta_info.py \
   --droid_output_path dataset_example/droid \
   --dataset_name droid \
