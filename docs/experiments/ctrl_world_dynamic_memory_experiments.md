@@ -1,58 +1,63 @@
 # Ctrl-World Dynamic Memory Experiments
 
-**Status:** Updated from the repository implementation and committed evaluation artifacts (25 November 2026). This revision corrects the previous baseline/V1 result-label mix-up.
+**Status:** Updated using the complete DROID validation-set rollout and evaluation artifacts currently committed in the repository. The earlier four-trajectory DROID-subset results are retained only as historical pilot results; they are not the headline comparison in this document.
 
 ## 1. Research question
 
-Does selecting historical memories dynamically, rather than using Ctrl-World's fixed temporal memory selection, change the quality and action relevance of generated robot observations?
+Does dynamically selecting historical memories, instead of using Ctrl-World's fixed temporal memory indices, affect generated-observation fidelity, temporal consistency, action-linked motion, object continuity, hallucination diagnostics and cross-view consistency?
 
-The experiments compare:
-- **Baseline:** ordinary replay using the default fixed historical-memory selection.
-- **V1:** `models/dynamic_memory.py` — relevance scoring from current pose, upcoming action states and recency, followed by greedy pose-diversity selection.
-- **V2:** `models/dynamic_memory_v2.py` — retain the newest memory, reserve slots for action-relevant states, then fill remaining slots with temporal coverage and pose diversity.
+The comparison has three inference-time conditions:
+- **Baseline:** original fixed-memory replay.
+- **Dynamic Memory V1:** relevance-scored selection using current-pose relevance, upcoming-action relevance and recency, with greedy pose-space diversity.
+- **Dynamic Memory V2:** newest-memory anchor, action-first reserved slots, then temporal-bin coverage and pose-space diversity.
 
-These are inference-time selection heuristics. Neither V1 nor V2 trains the world model or changes checkpoint weights.
+These are inference-time memory-selection heuristics. They do not train the world model or modify checkpoint weights.
 
-## 2. Implementation details
+## 2. Implementations
 
 ### Baseline
 
-The baseline is the ordinary replay output under `synthetic_traj/Rollouts_replay_droid_subset/`. It uses the replay configuration's predefined history indices. The evaluation artifacts do not store selected indices per sample, so the exact index list should be taken from the configuration used for that rollout, not inferred from evaluation CSVs.
+The complete-validation baseline uses the original fixed history indices in `scripts/rollout_replay_traj_new.py`:
 
-### V1 — relevance-scored dynamic selection
+`[0, 0, -8, -6, -4, -2]`
+
+The same replay script contains the baseline branch and both dynamic-memory branches.
+
+### Dynamic Memory V1
 
 Implementation: `models/dynamic_memory.py`, function `select_dynamic_memories`.
 
-For each historical candidate, it computes:
-- **Pose relevance:** candidates close to the current pose receive a higher score.
-- **Action relevance:** candidates close to any upcoming action-state vector receive a higher score. This is a geometric proxy in pose/state space, not semantic understanding of an action.
-- **Recency:** newer candidates receive larger scores.
+For each candidate memory, the selector computes:
+- **Pose relevance:** normalized pose-space proximity to the current pose.
+- **Action relevance:** proximity to any upcoming action-state pose. This is a geometric proxy in state/pose space, not semantic action understanding.
+- **Recency:** linearly increasing score for newer entries.
 
-The weighted score is:
+The default weighted relevance score is:
 
-`score = (0.45 × pose_score + 0.40 × action_score + 0.15 × recency_score) / (0.45 + 0.40 + 0.15)`
+`(0.45 × pose_score + 0.40 × action_score + 0.15 × recency_score) / (0.45 + 0.40 + 0.15)`
 
-Selection starts by mandatorily retaining the newest memory. It greedily adds candidates using the relevance score with a penalty for pose duplicates below the configured diversity threshold. The chosen indices are sorted chronologically before the latents and poses are returned.
+The newest memory is mandatory. Remaining memories are selected greedily using the relevance score, with a duplicate penalty based on normalized pose distance and `diversity_threshold=0.08`. The selected indices are sorted chronologically before conditioning the model.
 
-Default function parameters:
+Default parameters:
 - Memory budget: 6
 - Pose weight: 0.45
 - Action weight: 0.40
 - Recency weight: 0.15
 - Diversity threshold: 0.08
+- Duplicate penalty coefficient in implementation: 0.10
 - Newest memory: mandatory
 
-### V2 — action-first selection with temporal diversity
+### Dynamic Memory V2
 
 Implementation: `models/dynamic_memory_v2.py`, function `select_dynamic_memories_v2`.
 
-The implemented selection stages are:
-1. Keep the newest memory as the current-state anchor.
-2. Reserve up to two additional slots for memories near upcoming action states, using an action/recency score.
-3. Fill the remaining slots with temporal-bin coverage and pose-space diversity.
-4. Return selected memories in chronological order.
+Selection proceeds as follows:
+1. Always retain the newest memory as the current-state anchor.
+2. Reserve up to two additional slots for memories nearest to upcoming action states, ranked primarily by action score, with relevance and recency as tie-breakers.
+3. Fill remaining slots by preferring uncovered temporal bins, then scoring pose-space diversity together with relevance.
+4. Sort selected indices chronologically before returning them.
 
-Default function parameters:
+Default parameters:
 - Memory budget: 6
 - Action weight: 0.70
 - Recency weight: 0.15
@@ -61,107 +66,139 @@ Default function parameters:
 - Temporal bins: 4
 - Diversity weight: 0.20
 
-V2 is also a heuristic and does not update model weights.
+### How the complete-validation rollout selects the method
 
-## 3. Evaluation data and protocol
+In `scripts/rollout_replay_traj_new.py`:
+- `args.dynamic_memory_v2` invokes `select_dynamic_memories_v2`.
+- Otherwise, `args.dynamic_memory` invokes `select_dynamic_memories`.
+- If neither flag is enabled, the script uses the fixed baseline indices `[0, 0, -8, -6, -4, -2]`.
 
-The committed evaluation artifacts establish the following:
-- Four DROID subset trajectories: **1799, 18599, 199 and 899**.
-- **12 interaction windows per trajectory**, giving **48 NPZ samples per run**.
-- All 48 samples were valid in each of the three committed runs.
-- The evaluator was run with all metric groups, CUDA device `cuda:0`, frame stride 1, LPIPS AlexNet, the local DROID detector and IoU tracker.
-- The annotation root was `dataset_example/droid_subset`.
-- The committed summaries report 720 real and 720 generated frames for FID.
-- FVD is unavailable in all three runs: no eligible 64-frame clips could be reconstructed after source-frame deduplication and segmentation.
+The rollout prints the selected dynamic-memory indices. This confirms that the new replay script has explicit branches for all three methods. The old `scripts/rollout_replay_traj.py` is not the script to use when explaining the complete-validation dynamic-memory comparison; it still contains the fixed-index implementation.
 
-The presentation's broader description of 952 episodes is not the dataset size used for these committed comparisons. These results are from the four-trajectory DROID subset and must not be described as a 952-episode evaluation.
+## 3. Complete DROID validation-set evaluation
 
-### Artifact-to-method mapping
+The current committed runs are:
 
-| Method | Rollout/evaluation directory | Evaluation run |
+| Method | Evaluation directory | Run ID |
 |---|---|---|
-| Baseline | `eval/results/droid_subset/` | `run_20261125T034215Z` |
-| V1 | `eval/results/droid_subset_dynamic_memory_1/` | `run_20261125T175556Z` |
-| V2 | `eval/results/droid_subset_dynamic_memory_v2/` | `run_20261125T190721Z` |
+| Baseline | `eval/results/droid/` | `run_20261125T034605Z` |
+| Dynamic Memory V1 | `eval/results/droid_dynamic_memory_v1/` | `run_20261130T090550Z` |
+| Dynamic Memory V2 | `eval/results/droid_dynamic_memory_v2/` | `run_20261130T090942Z` |
 
-**Important correction:** the previous version assigned values from `droid_subset_dynamic_memory_1` to Baseline and values from `droid_subset` to V1. That was reversed. The table and interpretation below follow the committed run-directory mapping.
+All three summaries report:
+- **11,424 discovered interaction samples per method**
+- **11,424 valid samples and 0 invalid samples per method**
+- **952 trajectory IDs**, with 12 interaction windows per trajectory
+- Ground-truth and prediction arrays with 3 camera views and 5 frames per interaction
+- **171,360 real frames and 171,360 generated frames** used for FID
+- Annotation root: `dataset_example/droid`
+- Evaluator: all metric groups, CUDA `cuda:0`, frame stride 1, LPIPS AlexNet, local DROID detector and IoU tracker
 
-## 4. Results
+The 952 trajectory IDs are the full validation set represented in these committed evaluation artifacts. This is different from the earlier pilot comparison on four DROID-subset trajectories.
 
-The values below are the unweighted means of the four rows in each run's `metrics_per_trajectory.csv` (one row per trajectory). They are not means over all frames or all 48 interaction samples. Lower is better for LPIPS, hallucination, physical-violation and cross-view feature error; higher is better for the other listed metrics.
+### Metric availability
 
-| Metric | Baseline | V1 | V2 | Best of these runs |
+The summaries mark the major metric groups as available: pixel/SSIM, LPIPS, temporal, action, gripper transition, objects, physical candidates, FID, per-camera, cross-view object agreement and cross-view feature consistency.
+
+However, **group availability does not mean every individual sample has a value for every metric**:
+- Gripper-transition agreement has 10,666 unavailable entries in each run. The evaluator reports raw/video alignment failures; the expected relation is `raw_length == 3 * video_length - 2`, while examples have raw length 188 and video length 63.
+- Physical-candidate metrics are unavailable for some samples when one or more cameras have no generated object detections.
+- A small number of object metrics are unavailable for individual samples.
+- FVD is unavailable in all three runs because no eligible 64-frame clips were reconstructed. Do not report FVD as zero.
+
+## 4. Complete-validation results
+
+The following values are the **unweighted arithmetic means of the 952 trajectory-level values** in each run's `metrics_per_trajectory.csv`. Every trajectory has 12 interaction samples in the file. These are trajectory-macro averages, not a pooled average over every pixel or frame.
+
+Lower is better for LPIPS, FID, hallucination rate/severity, physical-violation candidate rate and cross-view feature error. Higher is better for PSNR, SSIM, temporal consistency, action–image-motion correlation and object persistence.
+
+| Metric | Baseline | Dynamic V1 | Dynamic V2 | Best value |
 |---|---:|---:|---:|---|
-| PSNR ↑ | **23.2045** | 22.9574 | 23.1212 | Baseline |
-| SSIM ↑ | **0.83978** | 0.83391 | 0.83674 | Baseline |
-| LPIPS ↓ | **0.10080** | 0.10807 | 0.10578 | Baseline |
-| Temporal consistency score ↑ | 0.99390 | 0.97656 | **0.99653** | V2 |
-| Action–image-motion correlation ↑ | 0.33742 | **0.39254** | 0.34067 | V1 |
-| Object persistence ↑ | **0.44276** | 0.39400 | 0.35688 | Baseline |
-| Object hallucination rate ↓ | 0.53263 | **0.49864** | 0.58294 | V1 |
-| Hallucination severity ↓ | 0.11151 | **0.10933** | 0.11713 | V1 |
-| Physical-violation candidate rate ↓ | 0.13889 | **0.13264** | 0.19444 | V1 |
-| Cross-view feature consistency error ↓ | 0.03579 | 0.03720 | **0.03412** | V2 |
+| PSNR ↑ | **23.3656** | 23.2700 | 23.2606 | Baseline |
+| SSIM ↑ | **0.80419** | 0.80128 | 0.80218 | Baseline |
+| LPIPS ↓ | **0.12532** | 0.12757 | 0.12700 | Baseline |
+| Temporal consistency score ↑ | 0.99425 | 0.99479 | **0.99492** | V2 |
+| Action–image-motion correlation ↑ | **0.52960** | 0.52611 | 0.52393 | Baseline |
+| Object persistence ↑ | **0.49048** | 0.48702 | 0.48986 | Baseline |
+| Object hallucination rate ↓ | **0.49600** | 0.49633 | 0.49708 | Baseline |
+| Hallucination severity ↓ | **0.11743** | 0.11872 | 0.11989 | Baseline |
+| Physical-violation candidate rate ↓ | **0.23211** | 0.23509 | 0.23472 | Baseline |
+| Cross-view feature consistency error ↓ | **0.04264** | 0.04282 | 0.04271 | Baseline |
 
-### Interpretation
+### FID
 
-- **Baseline** has the strongest PSNR, SSIM, LPIPS and object persistence among these runs. It is a strong reference and should not be described as uniformly inferior.
-- **V1** has the highest action–image-motion correlation in this comparison, and the lowest reported hallucination rate, hallucination severity and physical-violation candidate rate. It does not improve the listed visual-fidelity or temporal score over baseline.
-- **V2** has the highest temporal-consistency score and lowest cross-view feature-consistency error. It has the weakest object persistence and the highest hallucination and physical-violation candidate rates in this comparison.
-- No method dominates every metric. The evidence suggests trade-offs between frame fidelity, temporal smoothness, action-linked image motion, object continuity and image-space diagnostics.
+FID is computed at dataset level using TorchMetrics Inception-v3 features (2048 dimensions), with 171,360 real and 171,360 generated frames in each run.
 
-These are preliminary descriptive results from a small subset. They do not establish statistical significance or generalization.
+| Method | FID ↓ |
+|---|---:|
+| Baseline | **2.63255** |
+| Dynamic Memory V1 | 2.90502 |
+| Dynamic Memory V2 | 2.83679 |
 
-## 5. Metric interpretation and caveats
+FVD is unavailable in these runs; no FVD comparison can be made.
+
+## 5. Interpretation of the complete-validation results
+
+1. **Baseline is strongest on most reported metrics.** It has the best PSNR, SSIM, LPIPS, action–image-motion correlation, object persistence, object hallucination rate, hallucination severity, physical-violation candidate rate and cross-view feature consistency error. It also has the lowest FID.
+2. **V1 does not outperform baseline on the reported aggregate metrics.** Its temporal consistency score is slightly higher than baseline, but its other listed metrics are slightly worse.
+3. **V2 has the highest temporal-consistency score**, but the difference is small: 0.99492 versus 0.99425 for baseline. Its other listed metrics are also slightly worse than baseline.
+4. **The observed differences are small.** For example, the PSNR difference between baseline and V1 is about 0.096 dB, and the SSIM difference is about 0.0029. These should not be presented as large improvements.
+5. **The complete-validation results do not support claiming that dynamic memory improves overall generation quality.** The current evidence instead shows that the implemented dynamic selectors are competitive with, but do not surpass, the fixed-memory baseline on these aggregate metrics.
+
+The pilot four-trajectory subset results should not be used as the headline result now that the complete validation set has been evaluated. Small-subset trends did not carry over to the full validation set.
+
+## 6. Metric definitions and caveats
 
 - **PSNR / SSIM:** pixel-level fidelity and structural similarity between generated and reference frames; higher is better.
 - **LPIPS:** learned perceptual distance; lower is better.
-- **Temporal consistency score:** custom object-track/image-space diagnostic from the evaluation code; it is not a standard video benchmark metric.
-- **Action–image-motion correlation:** Pearson correlation between recorded translation-step magnitude and predicted image-space Farneback flow magnitude. It is descriptive, not proof of causal action response; camera/background motion can affect it.
-- **Object persistence:** fraction of reference detections matched to generated detections at IoU ≥ 0.5. It depends on the detector and tracker.
-- **Object hallucination rate:** fraction of generated detections unmatched to a reference detection. This is detector disagreement, not proof that an object was hallucinated.
-- **Hallucination severity:** unmatched generated-box area normalized by image area and frame count.
-- **Physical-violation candidate rate:** fraction of frames with at least one pair of detected boxes whose 2D IoU is ≥ 0.05. It is an image-space overlap proxy, not proof of 3D collision or penetration.
-- **Cross-view feature consistency error:** absolute difference between reference and generated cross-camera cosine similarity using pooled ResNet-50 ImageNet features. It is not a measure of 3D geometric consistency.
+- **Temporal consistency score:** custom object-track/image-space diagnostic implemented by this evaluator; it is not a standard video benchmark metric.
+- **Action–image-motion correlation:** correlation between recorded translation-step magnitude and generated image-space motion magnitude. It is descriptive and does not prove causal action response; camera and background motion can influence it.
+- **Object persistence:** reference/generated detection matching diagnostic using the evaluator's detector and tracker.
+- **Object hallucination rate:** fraction of generated detections unmatched to a reference detection. This measures detector disagreement, not confirmed semantic hallucination.
+- **Hallucination severity:** area-based severity of unmatched generated detections, normalized by image area and frame count.
+- **Physical-violation candidate rate:** image-space overlap proxy based on detected boxes. It is not proof of 3D collision or physical penetration.
+- **Cross-view feature consistency error:** difference between reference and generated cross-camera feature-similarity diagnostics. It is not a direct measurement of 3D geometric consistency.
+- **FID:** dataset-level frame-feature distribution distance; lower is better. It does not measure temporal coherence.
+- **FVD:** unavailable for these runs; do not interpret a missing value as zero.
 
-Detector-based metrics can be affected by missed detections, false detections, occlusion and viewpoint. A missing/unavailable metric is not a zero score.
+Detector-derived metrics are sensitive to missed detections, false detections, occlusion and viewpoint. Interpret them as proxies rather than ground-truth physical or semantic judgments.
 
-## 6. Limitations
+## 7. Limitations
 
-1. Only four trajectories and 48 interaction samples per method are represented.
-2. The metrics are not all independent: object, hallucination and physical diagnostics rely on the same local detector/tracker.
-3. Some action/object diagnostics have limited valid observations; inspect valid/invalid counts in the CSVs.
-4. FVD is unavailable in the committed runs, so no FVD comparison can be claimed.
-5. The committed evaluation summaries do not provide a statistical significance test.
-6. Trajectory-level variation is substantial; the four-row mean can hide task-specific behavior.
-7. The evaluation artifacts do not by themselves prove that the selector caused every observed difference; confirm the rollout code path and selected indices for reproducibility.
+1. The complete-validation set is much stronger evidence than the four-trajectory pilot, but it is still one validation split and one set of rollout/evaluation settings.
+2. No statistical significance test or confidence interval is included in the committed summaries. Small differences should be treated as descriptive.
+3. Detector-dependent object and physical diagnostics can be affected by detector failures.
+4. Gripper-transition agreement is unavailable for many samples because of raw/video alignment failures.
+5. FVD is unavailable because eligible 64-frame clips could not be reconstructed.
+6. FID measures frame distributions and does not establish temporal consistency.
+7. The three runs use the same nominal evaluator settings and sample counts, but reproducibility should also preserve checkpoint identity, selector flags, configuration, random state and selected-memory-index logs.
 
-## 7. Next experiments
+## 8. Recommended next experiments
 
-1. Verify the exact selector function invoked in each rollout and save selected memory indices for every interaction.
-2. Re-run all methods on a larger set of trajectories with identical initial frames, actions, generation settings and evaluation settings.
-3. Report paired per-trajectory differences and confidence intervals rather than only aggregate means.
-4. Add ablations: remove action relevance, remove recency, remove pose diversity, and vary V2 action-slot count.
-5. Inspect videos and failure cases where action correlation, object persistence or physical candidate rate changes.
-6. Investigate detector sensitivity before treating object/hallucination/physical proxies as definitive.
-7. Attempt FVD only after ensuring the saved source-frame metadata and clip lengths permit valid clip reconstruction.
+1. **Paired statistical analysis:** calculate per-trajectory paired differences (V1 − baseline and V2 − baseline), bootstrap confidence intervals and effect sizes for every key metric.
+2. **Task/category breakdown:** compare methods by task or trajectory subgroup to see whether dynamic selection helps particular motion patterns even when the overall mean does not improve.
+3. **Memory-selection diagnostics:** save and analyze selected indices, pose distances, action relevance and temporal coverage across the validation set.
+4. **Ablations:** remove action relevance, recency, pose diversity and temporal-bin coverage one at a time.
+5. **Failure-case review:** inspect matched videos for trajectories where V1/V2 differ most from baseline.
+6. **Metric reliability:** investigate raw/video alignment for gripper transitions and detector misses affecting physical/object metrics.
+7. **FVD pipeline:** fix or adapt clip reconstruction so valid clips can be formed before making video-distribution claims.
 
-## 8. Current experiment status
+## 9. Current status
 
-| Stage | Implementation | Status in repository |
+| Method | Implementation | Complete-validation evaluation |
 |---|---|---|
-| Baseline | Default fixed-memory replay | Evaluated |
-| V1 | Pose/action/recency scoring + greedy pose diversity | Implemented; evaluation artifacts committed |
-| V2 | Action-first slots + temporal-bin/pose diversity fill | Implemented; evaluation artifacts committed |
-| V3 | A more principled multi-objective or learned selector | Not implemented |
+| Baseline | Fixed indices `[0, 0, -8, -6, -4, -2]` | Completed: 11,424/11,424 valid |
+| Dynamic Memory V1 | Pose/action/recency relevance + greedy pose diversity | Completed: 11,424/11,424 valid |
+| Dynamic Memory V2 | Action-first slots + temporal-bin and pose diversity fill | Completed: 11,424/11,424 valid |
+| V3 | Learned or more principled multi-objective selector | Not implemented |
 
-## Source files
+## Source files and artifacts
 
 - `models/dynamic_memory.py`
 - `models/dynamic_memory_v2.py`
-- `config.py`, `config_eval.py`
-- `scripts/rollout_replay_traj.py`
-- `eval/readme.md`
-- `eval/results/droid_subset/run_20261125T034215Z/`
-- `eval/results/droid_subset_dynamic_memory_1/run_20261125T175556Z/`
-- `eval/results/droid_subset_dynamic_memory_v2/run_20261125T190721Z/`
+- `scripts/rollout_replay_traj_new.py`
+- `scripts/rollout_replay_traj.py` (older fixed-memory replay path)
+- `eval/results/droid/run_20261125T034605Z/`
+- `eval/results/droid_dynamic_memory_v1/run_20261130T090550Z/`
+- `eval/results/droid_dynamic_memory_v2/run_20261130T090942Z/`
+- `eval/results/droid_subset/` and the two `droid_subset_dynamic_memory*` runs (older pilot comparison only)
