@@ -17,9 +17,10 @@ process.py
 dataset_example/droid
 dataset_meta_info/droid
 synthetic_traj/Rollouts_replay_droid
-eval/results/*/*/sample_checkpoints
-eval/results/droid
+# eval/results/droid
 eval/weights
 checkpoints
 logs
 data\droid_1.0.1
+*sample_checkpoints*
+*metrics_per_frame.csv
