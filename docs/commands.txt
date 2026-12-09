@@ -146,3 +146,21 @@ CUDA_VISIBLE_DEVICES=0 python -m eval.scripts.run_evaluation \
 
 chmod +x run_inference_eval_v2.sh
 ./run_inference_eval_v2.sh
+
+
+python scripts/build_retrieval_manifest.py \
+    --dataset-root dataset_example/droid \
+    --output-dir retrieval_data/manifests_test \
+    --max-episodes 5 \
+    --check-latent-files
+
+python scripts/build_retrieval_manifest.py \
+    --dataset-root dataset_example/droid \
+    --output-dir retrieval_data/manifests \
+    --check-latent-files
+
+python scripts/audit_retrieval_manifest.py \
+    --manifest-dir retrieval_data/manifests \
+    --candidate-count 24 \
+    --target-count 5 \
+    --output retrieval_data/manifests/audit_report.json
