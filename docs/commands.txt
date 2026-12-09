@@ -164,3 +164,8 @@ python scripts/audit_retrieval_manifest.py \
     --candidate-count 24 \
     --target-count 5 \
     --output retrieval_data/manifests/audit_report.json
+
+python scripts/build_retrieval_features.py \
+    --max-windows 128 \
+    --shard-size 64 \
+    --output-dir retrieval_data/features_smoke
