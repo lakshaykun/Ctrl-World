@@ -190,3 +190,15 @@ python scripts/analyze_teacher_pairs.py \
   --feature-dir retrieval_data/features \
   --split train \
   --output-dir retrieval_data/teacher_pilot_50/analysis
+
+
+python scripts/train_pairwise_retriever.py \
+  --pairs retrieval_data/teacher_pilot_500/analysis/teacher_pair_features.npz \
+  --output-dir retrieval_data/teacher_pilot_500/scorer \
+  --val-fraction 0.2 \
+  --epochs 50 \
+  --batch-size 256 \
+  --learning-rate 1e-4 \
+  --margin 0.2 \
+  --seed 42 \
+  --device cuda
