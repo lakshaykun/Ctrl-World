@@ -169,3 +169,17 @@ python scripts/build_retrieval_features.py \
     --max-windows 128 \
     --shard-size 64 \
     --output-dir retrieval_data/features_smoke
+
+
+CUDA_VISIBLE_DEVICES=0 python scripts/generate_teacher_pilot.py \
+  --dataset-root dataset_example/droid \
+  --manifest retrieval_data/manifests/train.jsonl \
+  --output-dir retrieval_data/teacher_pilot \
+  --ckpt-path checkpoints/ctrl-world/checkpoint-10000.pt \
+  --svd-model-path checkpoints/svd \
+  --clip-model-path checkpoints/clip \
+  --dataset-meta-info-path dataset_meta_info \
+  --num-windows 4 \
+  --swaps-per-window 2 \
+  --num-inference-steps 50 \
+  --seed 42
