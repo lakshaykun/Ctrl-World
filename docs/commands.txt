@@ -183,3 +183,10 @@ CUDA_VISIBLE_DEVICES=0 python scripts/generate_teacher_pilot.py \
   --swaps-per-window 2 \
   --num-inference-steps 50 \
   --seed 42
+
+
+python scripts/analyze_teacher_pairs.py \
+  --teacher-json retrieval_data/teacher_pilot_50/teacher_pairs_pilot.json \
+  --feature-dir retrieval_data/features \
+  --split train \
+  --output-dir retrieval_data/teacher_pilot_50/analysis
