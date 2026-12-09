@@ -202,3 +202,9 @@ python scripts/train_pairwise_retriever.py \
   --margin 0.2 \
   --seed 42 \
   --device cuda
+
+python scripts/build_contextual_set_pairs.py \
+  --teacher-json retrieval_data/teacher_pilot_500/teacher_pairs_pilot.json \
+  --feature-dir retrieval_data/features \
+  --split train \
+  --output retrieval_data/teacher_pilot_500/analysis/contextual_set_pairs.npz
