@@ -124,9 +124,13 @@ def make_memory_inputs(cameras, states, candidate_indices, selected_positions,
     history = combine_camera_frames(
         cameras, selected_frame_indices, worker.device, worker.dtype
     )
+    # The pipeline expects image/current condition as (B,C,H,W).
+    # combine_camera_frames returns (B,N,C,H,W), so remove N=1 here.
     current = combine_camera_frames(
         cameras, [current_index], worker.device, worker.dtype
-    )
+    ).squeeze(1)
+    if current.shape != (1, 4, 72, 40):
+        raise ValueError(f"Expected current image condition (1,4,72,40), got {tuple(current.shape)}")
     future_states = states[np.asarray(target_indices, dtype=np.int64)]
     selected_states = states[selected_frame_indices]
     action_sequence = np.concatenate([selected_states, future_states], axis=0)
