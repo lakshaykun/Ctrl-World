@@ -208,3 +208,15 @@ python scripts/build_contextual_set_pairs.py \
   --feature-dir retrieval_data/features \
   --split train \
   --output retrieval_data/teacher_pilot_500/analysis/contextual_set_pairs.npz
+
+python scripts/train_contextual_set_scorer.py \
+  --pairs retrieval_data/teacher_pilot_500/analysis/contextual_set_pairs.npz \
+  --output-dir retrieval_data/teacher_pilot_500/contextual_scorer \
+  --val-fraction 0.2 \
+  --epochs 60 \
+  --batch-size 128 \
+  --learning-rate 1e-4 \
+  --margin 0.2 \
+  --patience 10 \
+  --seed 42 \
+  --device cuda
