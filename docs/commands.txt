@@ -220,3 +220,14 @@ python scripts/train_contextual_set_scorer.py \
   --patience 10 \
   --seed 42 \
   --device cuda
+
+
+python scripts/compare_retriever_models.py \
+  --candidate-pairs retrieval_data/teacher_pilot_500/analysis/teacher_pair_features.npz \
+  --contextual-pairs retrieval_data/teacher_pilot_500/analysis/contextual_set_pairs.npz \
+  --candidate-checkpoint retrieval_data/teacher_pilot_500/scorer/best_pairwise_scorer.pt \
+  --contextual-checkpoint retrieval_data/teacher_pilot_500/contextual_scorer/best_contextual_set_scorer.pt \
+  --output retrieval_data/teacher_pilot_500/model_comparison/paired_comparison.json \
+  --bootstrap-samples 10000 \
+  --seed 2026 \
+  --device cuda
