@@ -12,6 +12,7 @@ MODULES = {
     "preprocessing": ("build_droid_benchmark create_meta_info extract_latent "
                       "extract_latent_optimized extract_latent_optimized_v2"),
     "training": "train_wm train_pairwise_retriever train_contextual_set_scorer",
+    "scripts.experiments": "history_batch",
     "inference": ("replay_baseline replay_dynamic_memory rollout_keyboard "
                   "rollout_interact_pi rollout_interact_pi_eval"),
     "retrieval": ("build_retrieval_manifest audit_retrieval_manifest build_retrieval_features "

@@ -18,7 +18,7 @@ if not re.fullmatch(r"[\w][\w.-]*", HOST) or not re.fullmatch(r"/[\w./-]+", ROOT
 SSH = shlex.split("ssh -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=12")
 LOCAL = {"scripts/" + name for name in (
     "btp.conf", "btp_common.sh", "btp_sync.py", "sync.sh", "remote_run.sh", "remote_info.sh",
-    "record_experiment.py", "reconcile.py", "gpu_status.sh", "fetch_results.sh", "remote_logs.sh", "test_btp.py")}
+    "record_experiment.py", "reconcile.py", "gpu_status.sh", "fetch_results.sh", "remote_logs.sh", "check_history.sh", "test_btp.py")}
 DATA_CODE = {"dataset/__init__.py", "dataset/dataset_droid_exp33.py"}
 BLOCK = re.compile(r"(^|/)(data(set)?s?|dataset_example|dataset_meta_info|retrieval_data|synthetic_traj|remote-results|droid_benchmark_v1|evaluation_results|"
                    r"envs?|venv|virtualenv|node_modules|site-packages|logs?|wandb|swanlog|weights?|"

@@ -1,0 +1,18 @@
+{
+  "batch": "history-20261220a",
+  "dataset": "dataset_example/droid",
+  "weights": {
+    "checkpoints/Ctrl-World/checkpoint-10000.pt": "ed17de48180d4e6f89fd33c53e9fb7a0196189c1a67d44c2c486a279a80ea8a8",
+    "checkpoints/clip/pytorch_model.bin": "a63082132ba4f97a80bea76823f544493bffa8082296d62d71581a4feff1576f",
+    "checkpoints/svd/image_encoder/model.safetensors": "ed1e5af7b4042ca30ec29999a4a5cfcac90b7fb610fd05ace834f2dcbb763eab",
+    "checkpoints/svd/unet/diffusion_pytorch_model.safetensors": "98c5e6b99df6bef015b2681c0f8ab9d4c807b733be46c067d6c9966101698f58",
+    "checkpoints/svd/vae/diffusion_pytorch_model.safetensors": "9975042d7bee021bd53a72b1af14c8627d624f6547ec9abe661b68b962b88c49"
+  },
+  "fit": {"ids":["12366","10641","11963","11548","2434","14443","5646","3028"],"seed":71,"epochs":12,"lr":0.001,"boundaries":8},
+  "smoke":{"ids":["86399"],"seeds":[17],"steps":2},
+  "pilot":{"ids":["88299"],"seeds":[17],"steps":12},
+  "full":{"ids":["57899","27699","18999","74299","84999","56399"],"seeds":[17,29],"steps":12},
+  "methods":{"baseline":0,"srhs":0,"atdr":0,"cmsl":0,"phhs":0,"unified":0,"ahsl":0,"recent":1,"random":1},
+  "blocked":{"idar":"No edge-sensitive world teacher","unified_dependency":"No edge-sensitive world teacher","cadm":"No paired counterfactual outcomes","simr":"No at-risk invalidation labels"},
+  "reserve_gib":20,"max_hours":24,"peak_mib":22000
+}

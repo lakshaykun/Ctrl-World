@@ -1,0 +1,457 @@
+"""Serial BTP job; plan mode is local, lightweight and read-only."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import time
+import traceback
+
+SPEC = Path("configs/experiments/history_selection.json")
+CONTROLS = {"baseline", "recent", "random"}
+STAGES = ("smoke", "pilot", "full")
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def sources():
+    names = [str(SPEC), "scripts/__init__.py", "scripts/experiments/history_batch.py"]
+    for package, modules in {
+        "configs": "world_model",
+        "models": "ctrl_world utils pipeline_ctrl_world pipeline_stable_video_diffusion unet_spatio_temporal_condition",
+        "models/memory": "dynamic_memory_v1 dynamic_memory_v2",
+        "models/memory/history_selection": "common ahsl atdr cadm cmsl idar phhs replay simr srhs unified world_training",
+        "inference": "history_replay replay_baseline replay_dynamic_memory",
+        "retrieval": "generate_teacher_pilot",
+        "training": "history_selection",
+        "eval": "",
+        "eval/scripts": "history_metrics utils",
+        "eval/scripts/metrics": "pixel_metrics temporal_metrics perceptual_metrics",
+    }.items():
+        names.extend(f"{package}/{m}.py" for m in ["__init__", *modules.split()])
+    return sorted(names)
+
+
+def source_id(hashes):
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def write(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, allow_nan=False, indent=2))
+    tmp.replace(path)
+
+
+def plan(cfg):
+    if cfg["dataset"] != "dataset_example/droid":
+        raise ValueError("only the registered DROID replay is supported")
+    if (
+        not cfg["methods"].keys()
+        <= CONTROLS | {"srhs", "atdr", "phhs", "cmsl", "unified", "ahsl"}
+        or "baseline" not in cfg["methods"]
+    ):
+        raise ValueError("unsupported method or missing baseline")
+    for stage in STAGES:
+        group = cfg[stage]
+        if (
+            not group["seeds"]
+            or len(set(group["seeds"])) != len(group["seeds"])
+            or not all(type(x) is int and x >= 0 for x in group["seeds"])
+            or group["steps"] < 2
+        ):
+            raise ValueError("invalid seeds or horizon")
+    if (
+        cfg["fit"]["epochs"] < 1
+        or cfg["fit"]["boundaries"] <= 6
+        or cfg["fit"]["lr"] <= 0
+    ):
+        raise ValueError("invalid fit settings")
+    jobs = {}
+    seen = set()
+    for stage in ("fit", *STAGES):
+        group = cfg[stage]
+        ids = group["ids"]
+        if (
+            not ids
+            or seen.intersection(ids)
+            or len(set(ids)) != len(ids)
+            or not all(i.isdecimal() for i in ids)
+        ):
+            raise ValueError("invalid or overlapping episodes")
+        seen.update(ids)
+        for method, priority in cfg["methods"].items():
+            if stage == "fit" and method in CONTROLS:
+                continue
+            deps = []
+            if stage == "fit":
+                deps = ["smoke-baseline"]
+            elif stage == "smoke" and method != "baseline":
+                deps = ["smoke-baseline"]
+                if method not in CONTROLS:
+                    deps.append("fit-" + method)
+            elif stage != "smoke":
+                deps = [STAGES[STAGES.index(stage) - 1] + "-" + method]
+                if method != "baseline":
+                    deps.append(stage + "-baseline")
+            key = stage + "-" + method
+            jobs[key] = dict(
+                method=method,
+                stage=stage,
+                priority=priority,
+                dependencies=deps,
+                state="PLANNED",
+                done=0,
+                total=len(ids) * len(group.get("seeds", [0])),
+                output=key,
+                expected="selector.safetensors and losses"
+                if stage == "fit"
+                else "metrics.json and interaction NPZ per trajectory/seed",
+            )
+    for method, reason in cfg["blocked"].items():
+        jobs["blocked-" + method] = dict(
+            method=method,
+            stage="prerequisite",
+            priority=2 if method == "unified_dependency" else 0,
+            dependencies=[],
+            state="BLOCKED",
+            error=reason,
+            done=0,
+            total=0,
+        )
+    return dict(batch=cfg["batch"], config=cfg, jobs=jobs, state="PLANNED")
+
+
+def inputs(cfg):
+    paths = [Path("dataset_meta_info/droid/stat.json")]
+    root = Path(cfg["dataset"])
+    for stage in ("fit", *STAGES):
+        split = "train" if stage == "fit" else "val"
+        for identity in cfg[stage]["ids"]:
+            path = root / "annotation" / split / (identity + ".json")
+            anno = json.loads(path.read_text())
+            if len(anno["videos"]) != 3 or int(anno["video_length"]) < 1 + 4 * (
+                cfg[stage]["boundaries"] + 1 if stage == "fit" else cfg[stage]["steps"]
+            ):
+                raise ValueError(f"invalid episode {identity}")
+            paths.append(path)
+            for view in anno["videos"]:
+                video = root / view["video_path"]
+                if (
+                    not video.resolve().is_relative_to(
+                        (root / "videos" / split).resolve()
+                    )
+                    or video.suffix != ".mp4"
+                ):
+                    raise ValueError("invalid video path")
+                paths.append(video)
+    hashes = {str(p): digest(p) for p in paths}
+    for name, expected in cfg["weights"].items():
+        if digest(Path(name)) != expected:
+            raise ValueError(f"weight mismatch: {name}")
+    return hashes
+
+
+def feasible(pilot, job, seconds, free, cfg):
+    ratio = job["total"] / pilot["total"] * cfg["full"]["steps"] / cfg["pilot"]["steps"]
+    return (
+        pilot["seconds"] * ratio * 1.25 <= seconds
+        and pilot["bytes"] * ratio * 1.25 + cfg["reserve_gib"] * 2**30 < free
+        and pilot["peak_mib"] <= cfg["peak_mib"]
+    )
+
+
+def schedule(state, execute, save, resources):
+    jobs = state["jobs"]
+    # Serial, baseline first. A failed method never unlocks its next stage.
+    for stage in ("smoke", "fit", "smoke", "pilot", "full"):
+        for key, job in jobs.items():
+            if job["stage"] != stage or job["state"] != "PLANNED":
+                continue
+            parents = [jobs[d]["state"] for d in job["dependencies"]]
+            if "PLANNED" in parents:
+                continue
+            if any(p != "COMPLETED" for p in parents):
+                job.update(state="BLOCKED", error="prerequisite not completed")
+            elif not resources(job):
+                job.update(state="DEFERRED", error="resource budget")
+            else:
+                job.update(state="RUNNING", started=time.time())
+                save()
+                print("START", key, flush=True)
+                try:
+                    execute(key, job)
+                    if job["done"] != job["total"] or not job.get("validated"):
+                        raise ValueError("incomplete artifacts")
+                    job.update(state="COMPLETED")
+                except Exception as exc:
+                    traceback.print_exc()
+                    job.update(state="FAILED", error=str(exc)[:400])
+                job.update(ended=time.time(), seconds=time.time() - job["started"])
+                print(key, job["state"], flush=True)
+            save()
+    required = [j["state"] for j in jobs.values() if j["total"]]
+    state["state"] = (
+        "FAILED"
+        if "FAILED" in required
+        else "COMPLETED"
+        if all(s == "COMPLETED" for s in required)
+        else "BLOCKED"
+    )
+    state["ended"] = time.time()
+    save()
+
+
+def reuse(state, out, previous, expected):
+    """Accept only pinned completed units from an explicitly reviewed prior run."""
+    path = previous / "status.json"
+    if (
+        previous.resolve() != previous.absolute()
+        or path.is_symlink()
+        or digest(path) != expected
+    ):
+        raise ValueError("unverified resume status")
+    old = json.loads(path.read_text())
+    if (
+        old["config"] != state["config"]
+        or old["source_id"] != state["source_id"]
+        or old["input_id"] != state["input_id"]
+    ):
+        raise ValueError("incompatible prior run")
+    for key, job in state["jobs"].items():
+        prior = old["jobs"][key]
+        if prior["state"] != "COMPLETED" or not prior["validated"]:
+            continue
+        root = previous / key
+        catalog = root / "artifacts.json"
+        if (
+            catalog.resolve() != catalog.absolute()
+            or digest(catalog) != prior["catalog_sha256"]
+        ):
+            raise ValueError("changed catalog")
+        entries = json.loads(catalog.read_text())
+        for name, sha in entries.items():
+            if Path(name).is_absolute() or ".." in Path(name).parts:
+                raise ValueError("unsafe catalog entry")
+            artifact = root / name
+            if (
+                not artifact.resolve().is_relative_to(root)
+                or artifact.resolve() != artifact.absolute()
+                or digest(artifact) != sha
+            ):
+                raise ValueError("changed prior artifact")
+            target = out / key / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                raise ValueError("duplicate artifact")
+            shutil.copyfile(artifact, target)
+        shutil.copyfile(catalog, out / key / "artifacts.json")
+        job.update(prior, reused_from=old["batch"])
+
+
+def run(state, out, expected_source, resume):
+    cfg = state["config"]
+    run_info = json.loads((out.parent / "run.json").read_text())
+    hashes = {name: run_info["remote_sources"][name] for name in sources()}
+    if source_id(hashes) != expected_source or any(
+        digest(Path(k)) != v for k, v in hashes.items()
+    ):
+        raise ValueError("source differs from approved snapshot")
+    state["source_id"] = expected_source
+    if resume:
+        state["batch"] = cfg["batch"] + "-r1"
+    if (
+        not run_info["gpu"].isdigit()
+        or run_info["run_id"] != state["batch"]
+        or any(out.iterdir())
+    ):
+        raise ValueError("need fresh matching BTP run and one approved GPU")
+    state.update(
+        pid=os.getpid(),
+        started=time.time(),
+        state="RUNNING",
+        gpu=run_info["gpu"],
+        log=run_info["log"],
+        root=str(out),
+        commit=run_info["laptop_head"],
+    )
+
+    def save():
+        state["updated"] = time.time()
+        write(out / "status.json", state)
+
+    write(out / "manifest.json", state)
+    save()
+    try:
+        if shutil.disk_usage(out).free < cfg["reserve_gib"] * 2**30:
+            raise ValueError("insufficient disk")
+        hashes = inputs(cfg)
+        write(out / "inputs.json", hashes)
+        state["input_id"] = source_id(hashes)
+        if resume:
+            reuse(state, out, out.parent.parent / cfg["batch"] / "artifacts", resume)
+        save()
+        import torch
+        from safetensors.torch import save_file, load_file
+        from inference.history_replay import worker, replay
+        from training.history_selection import fit
+
+        if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+            raise ValueError("BF16 CUDA required")
+        torch.set_num_threads(2)
+        model = worker()
+        write(
+            out / "settings.json",
+            {
+                name: str(getattr(model.args, name))
+                for name in (
+                    "num_history",
+                    "num_frames",
+                    "width",
+                    "height",
+                    "dtype",
+                    "fps",
+                    "motion_bucket_id",
+                    "guidance_scale",
+                    "num_inference_steps",
+                    "decode_chunk_size",
+                    "skip_step",
+                    "text_cond",
+                    "pred_step",
+                    "ckpt_path",
+                    "val_dataset_dir",
+                )
+            },
+        )
+        selectors = {}
+        from models.memory.history_selection import METHODS
+
+        for key, job in state["jobs"].items():
+            if job["stage"] == "fit" and job["state"] == "COMPLETED":
+                method = job["method"]
+                net = METHODS[method](48, 7, 7)
+                net.load_state_dict(
+                    load_file(str(out / key / "selector.safetensors")), strict=True
+                )
+                selectors[method] = net.to(model.device).eval()
+
+        def resources(job):
+            free = shutil.disk_usage(out).free
+            remaining = cfg["max_hours"] * 3600 - time.time() + state["started"]
+            if free < cfg["reserve_gib"] * 2**30 or remaining <= 0:
+                return False
+            if job["stage"] == "full":
+                pilot = state["jobs"]["pilot-" + job["method"]]
+                ratio = (
+                    job["total"]
+                    / pilot["total"]
+                    * cfg["full"]["steps"]
+                    / cfg["pilot"]["steps"]
+                )
+                job.update(
+                    projected_bytes=pilot["bytes"] * ratio,
+                    projected_seconds=pilot["seconds"] * ratio,
+                )
+            return job["stage"] != "full" or feasible(
+                state["jobs"]["pilot-" + job["method"]], job, remaining, free, cfg
+            )
+
+        def execute(key, job):
+            dest = out / key
+            dest.mkdir()
+            method = job["method"]
+            group = cfg[job["stage"]]
+            torch.cuda.reset_peak_memory_stats()
+
+            def progress(count):
+                job.update(
+                    done=count, peak_mib=torch.cuda.max_memory_reserved() / 2**20
+                )
+                save()
+                if job["peak_mib"] > cfg["peak_mib"]:
+                    raise RuntimeError("GPU budget exceeded")
+                if not resources(dict(stage="unit")):
+                    raise RuntimeError("time or disk budget exhausted")
+
+            if job["stage"] == "fit":
+                net, losses = fit(model, method, group, progress)
+                write(dest / "losses.json", losses)
+                path = dest / "selector.safetensors"
+                save_file(net.state_dict(), str(path))
+                net.load_state_dict(load_file(str(path)), strict=True)
+                selectors[method] = net
+            else:
+                for identity in group["ids"]:
+                    for seed in group["seeds"]:
+                        folder = dest / f"{identity}-{seed}"
+                        folder.mkdir()
+                        started = time.monotonic()
+                        data = replay(
+                            model,
+                            method,
+                            selectors.get(method),
+                            identity,
+                            group["steps"],
+                            seed,
+                            folder,
+                        )
+                        data.update(
+                            elapsed_s=time.monotonic() - started,
+                            seed=seed,
+                            trajectory=identity,
+                            method=method,
+                        )
+                        write(folder / "metrics.json", data)
+                        progress(job["done"] + 1)
+            catalog = {
+                str(p.relative_to(dest)): digest(p)
+                for p in dest.rglob("*")
+                if p.is_file()
+            }
+            write(dest / "artifacts.json", catalog)
+            job.update(
+                catalog_sha256=digest(dest / "artifacts.json"),
+                validated=bool(catalog),
+                bytes=sum((dest / p).stat().st_size for p in catalog),
+            )
+
+        schedule(state, execute, save, resources)
+    except BaseException as exc:
+        state.update(state="FAILED", error=str(exc)[:400], ended=time.time())
+        for j in state["jobs"].values():
+            if j["state"] in ("RUNNING", "PLANNED"):
+                j["state"] = "INTERRUPTED" if j["state"] == "RUNNING" else "BLOCKED"
+        save()
+        raise
+    if state["state"] != "COMPLETED":
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--source-id")
+    parser.add_argument("--sources", action="store_true")
+    parser.add_argument("--resume-status-sha256")
+    args = parser.parse_args()
+    state = plan(json.loads(SPEC.read_text()))
+    if args.sources:
+        print(*sources(), sep="\n")
+    elif args.execute:
+        if not args.source_id:
+            parser.error("need approved --source-id")
+        run(
+            state,
+            Path(os.environ["BTP_OUTPUT_DIR"]),
+            args.source_id,
+            args.resume_status_sha256,
+        )
+    else:
+        print(json.dumps(state, indent=2))
