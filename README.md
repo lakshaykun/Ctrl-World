@@ -2,7 +2,7 @@
 
 This B.Tech thesis project studies which past observations help an action-conditioned robot world model predict future frames. It builds on [Control-World](https://github.com/Robert-gyj/Ctrl-World) by Yanjiang Guo, Lucy Xiaoyang Shi, Jianyu Chen and Chelsea Finn ([paper](https://arxiv.org/abs/2510.10125)). The BTP adds dynamic memory selectors V1/V2, offline evaluation and V3 teacher-supervised retrieval experiments. V3 scorer accuracy is not a demonstrated rollout improvement.
 
-[Architecture](docs/ARCHITECTURE.md) · [Provenance](docs/UPSTREAM_AND_CONTRIBUTIONS.md) · [Development](docs/DEVELOPMENT.md) · [Migration](docs/MIGRATION.md) · [Experiment records](docs/experiments/README.md)
+[Architecture](docs/ARCHITECTURE.md) · [Provenance](docs/UPSTREAM_AND_CONTRIBUTIONS.md) · [Development](docs/DEVELOPMENT.md) · [Migration](docs/MIGRATION.md) · [Experiment records](docs/experiments/README.md) · [Verified scorer workflow](docs/EXPERIMENTS.md)
 
 ## Layout
 
@@ -35,7 +35,7 @@ Start with the [example data](dataset_example/) and [split metadata](dataset_met
 
 ## Run examples
 
-These are independent command templates, not permission to run jobs. Follow the [experiment ledger](docs/EXPERIMENTS.md) first. Set RUN to a fresh run directory for each job and NPZ_DIR to the appropriate evaluation_data directory. Override resource paths explicitly.
+These are independent command templates, not permission to run jobs. These world-model commands are manual; the [managed ledger](docs/EXPERIMENTS.md) covers the two scorer trainers and CPU probe. Set RUN to a fresh run directory for each job and NPZ_DIR to the appropriate evaluation_data directory. Override resource paths explicitly.
 
 ```bash
 resources=(--dataset_root_path dataset_example --dataset_meta_info_path dataset_meta_info

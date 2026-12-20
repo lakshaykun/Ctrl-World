@@ -18,7 +18,7 @@ dest=$(mktemp -d remote-results/fetch-XXXXXXXX)
 echo "Download directory: $dest (incomplete until rsync succeeds)"
 filters=()
 if [[ $1 == --logs ]]; then
-    filters=(--include=output.log --include=exit-code --include=run.json --exclude='*')
+    filters=(--include=output.log --include=exit-code --include=run.json --include=effective.json --include=inputs.json --include=execution.json --include=artifacts.json --include=finished-utc --exclude='*')
 fi
 rsync -e "$transport" -rt --no-links --exclude='.*' --exclude='*.pem' --exclude='*.key' \
     --exclude='*secret*' --exclude='*credential*' --exclude='auth.json' --exclude='*.creds' \

@@ -18,7 +18,7 @@ if not re.fullmatch(r"[\w][\w.-]*", HOST) or not re.fullmatch(r"/[\w./-]+", ROOT
 SSH = shlex.split("ssh -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=12")
 LOCAL = {"scripts/" + name for name in (
     "btp.conf", "btp_common.sh", "btp_sync.py", "sync.sh", "remote_run.sh", "remote_info.sh",
-    "record_experiment.py", "gpu_status.sh", "fetch_results.sh", "remote_logs.sh", "test_btp.py")}
+    "record_experiment.py", "reconcile.py", "gpu_status.sh", "fetch_results.sh", "remote_logs.sh", "test_btp.py")}
 DATA_CODE = {"dataset/__init__.py", "dataset/dataset_droid_exp33.py"}
 BLOCK = re.compile(r"(^|/)(data(set)?s?|dataset_example|dataset_meta_info|retrieval_data|synthetic_traj|remote-results|droid_benchmark_v1|evaluation_results|"
                    r"envs?|venv|virtualenv|node_modules|site-packages|logs?|wandb|swanlog|weights?|"
@@ -125,6 +125,15 @@ def changes(local, remote, baseline):
             for n in local if remote[n] != local[n]}
 
 
+def receipt_path(identity):
+    if not re.fullmatch("[a-f0-9]{64}", identity):
+        raise ValueError("Invalid source ID")
+    target = digest(f"{HOST}:{ROOT}".encode())[:16]
+    return Path(subprocess.check_output(
+        ["git", "rev-parse", "--git-path", f"btp-approved-{target}-{identity}.json"],
+        text=True).strip())
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", action="append", default=[], metavar="FILE")
@@ -132,6 +141,7 @@ def main():
     parser.add_argument("--include", action="append", default=[], metavar="FILE")
     parser.add_argument("--apply", metavar="REVIEW_ID")
     parser.add_argument("--allow-conflict", action="append", default=[], metavar="FILE")
+    parser.add_argument("--snapshot", help="Require this full recorded source identity")
     args = parser.parse_args()
     if args.inventory:
         print(json.dumps(sorted(source_names())))
@@ -142,6 +152,10 @@ def main():
     state = Path(subprocess.check_output(["git", "rev-parse", "--git-path", f"btp-baseline-{target_id}.json"], text=True).strip())
     with tempfile.TemporaryDirectory() as tmp:
         local = snapshot(Path(tmp), args.include, args.only)
+        identity = digest(json.dumps(local, sort_keys=True).encode())
+        if args.snapshot and identity != args.snapshot:
+            parser.error("Selected files differ from recorded source snapshot")
+        print("source ID:", identity)
         prefix = f'cd {ROOT} && test "$(pwd -P)" = {ROOT} && '
         raw = subprocess.check_output([*SSH, HOST, prefix + "python3 -I -c " + shlex.quote(CHECK)],
                                       input=json.dumps(local).encode())
@@ -156,7 +170,7 @@ def main():
             if not old.returncode:
                 base[name] = digest(old.stdout)
         plan = changes(local, remote, base)
-        review = digest(json.dumps([HOST, ROOT, local, remote, plan], sort_keys=True).encode())[:20]
+        review = digest(json.dumps([HOST, ROOT, local, remote, plan, args.snapshot, args.only, args.include], sort_keys=True).encode())[:20]
         for name, status in plan.items():
             print(status, name, remote[name] or "-", "->", local[name])
         print(f"{len(local)} sources checked; {len(plan)} changes; review ID: {review}", flush=True)
@@ -166,7 +180,7 @@ def main():
             parser.error("Preview changed or conflict list not explicitly approved")
         if plan:
             backup = ".btp-backups/" + os.urandom(16).hex()
-            expected = json.dumps({n: remote[n] for n in plan})
+            expected = json.dumps(remote)
             guard = f"printf %s {shlex.quote(expected)} | python3 -I -c {shlex.quote(CHECK)} {backup} && exec rsync \"$@\""
             receiver = prefix + "flock -n . bash -c " + shlex.quote(guard) + " btp"
             subprocess.run(["rsync", "-e", shlex.join(SSH), "-ic", "--no-links", "--from0",
@@ -177,6 +191,11 @@ def main():
         with tempfile.NamedTemporaryFile(dir=state.parent, mode="w", delete=False) as f:
             json.dump({**base, **local}, f)
         os.replace(f.name, state)
+        if args.snapshot:
+            receipt = receipt_path(identity)
+            with tempfile.NamedTemporaryFile(dir=receipt.parent, mode="w", delete=False) as f:
+                json.dump(dict(source_id=identity, review_id=review, changes=plan), f)
+            os.replace(f.name, receipt)
 
 
 if __name__ == "__main__":

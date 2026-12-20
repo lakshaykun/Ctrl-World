@@ -25,3 +25,7 @@ Keep Codex, authentication, Git operations and edits on the laptop. Do not read 
 - Check import cycles, use useful type hints and actionable errors, and avoid unnecessary dependencies. Update docs, CLI examples, configuration references, tests and these instructions when conventions change.
 - For new runs use the [experiment ledger](docs/EXPERIMENTS.md). Record exact inputs, effective options, seeds, code, environment versions, output references and observed status. Never infer success. Never place secrets or machine configuration in specifications.
 - Keep Codex exclusively on the laptop. Never install it on shared WSL, expose SSH publicly or change firewall, Tailscale or shared machine settings without approval. GPU checks are not reservations.
+
+## Verification policy
+- Use [managed experiments](docs/EXPERIMENTS.md) for both V3 scorer trainers. Validate the shared CLI, pin the input digest, review the exact source ID with --snapshot, and preserve approval and dispatch records. Human approval of each conflict and separate approval of each expensive run still apply.
+- Distinguish declarations, parsed defaults, seed calls and observed evidence. Reconcile downloaded hashes and process exit status before claiming PASS. Never infer numerical reproducibility, use an operator note as process evidence, or treat missing evidence as success. Keep generic commands explicitly manual until instrumented. Do not deserialize untrusted checkpoints.

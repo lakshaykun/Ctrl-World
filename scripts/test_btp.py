@@ -12,11 +12,12 @@ import tempfile
 import unittest
 from unittest.mock import patch, Mock
 from types import SimpleNamespace
-import btp_sync as sync
-import record_experiment as ledger
 import zipfile
 
 HERE = Path(__file__).resolve().parent
+if __package__ in (None, ""):
+    sys.path.insert(0, str(HERE.parent))
+from scripts import btp_sync as sync, record_experiment as ledger
 
 
 def command(*args, **kwargs):
@@ -51,8 +52,8 @@ class Workflow(unittest.TestCase):
         spec = Path("configs/experiments/pilot.json")
         spec.parent.mkdir(parents=True)
         spec.write_text(json.dumps(dict(experiment="pilot", dataset="droid", seed=42,
-                                       architecture="example", module="training.demo", options={})))
-        source = Path("training/demo.py")
+                                       architecture="SeedProbe", module="tests.synthetic_experiment", options={"--pairs": "input.txt"})))
+        source = Path("tests/synthetic_experiment.py")
         source.parent.mkdir()
         source.write_text("pass")
         real = subprocess.check_output
@@ -71,6 +72,40 @@ class Workflow(unittest.TestCase):
         self.assertEqual(json.loads((run / "completion.json").read_text())["status"], "failed")
         with self.assertRaises(FileExistsError):
             ledger.finish("pilot", "first", 0, {})
+
+    def test_incomplete_start_and_missing_digest(self):
+        config = Path("configs/experiments/probe.json")
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps(dict(experiment="probe", dataset="sample", seed=1,
+            architecture="SeedProbe", module="tests.synthetic_experiment", options={"--pairs": "input.txt"})))
+        Path("tests").mkdir()
+        Path("tests/synthetic_experiment.py").write_text("pass")
+        real = subprocess.check_output
+        with patch.object(ledger.subprocess, "check_output") as call:
+            call.side_effect = lambda args, **kw: "abc" if args[1] == "rev-parse" else real(args, **kw)
+            run = ledger.start("probe", "missing", "label")
+            self.assertIsNone(json.loads((run / "metadata.json").read_text())["expected_input_sha256"])
+            with self.assertRaisesRegex(ValueError, "UNVERIFIED"):
+                ledger.plan("probe", "missing")
+            with patch.object(ledger, "write_new", side_effect=OSError("interrupted")):
+                with self.assertRaises(OSError):
+                    ledger.start("probe", "partial", "v1")
+            with self.assertRaises(FileExistsError):
+                ledger.start("probe", "partial", "v1")
+            with self.assertRaises(ValueError):
+                ledger.finish("probe", "partial", 0, {})
+            Path("input.txt").write_bytes(b"one")
+            with self.assertRaisesRegex(ValueError, "digest"):
+                ledger.start("probe", "wrong", "0" * 64)
+
+    def test_snapshot_binding(self):
+        Path("new.py").write_text("pass")
+        with self.assertRaises(SystemExit):
+            self.review("--snapshot", "0" * 64)
+        review = self.review()
+        with self.assertRaises(SystemExit):
+            self.review("--only", "new.py", "--apply", review)
+        self.assertFalse((self.remote / "new.py").exists())
 
     def test_experiment_boundaries(self):
         for name in ("..", "/tmp", "a/b", ".hidden"):
@@ -212,6 +247,140 @@ class Workflow(unittest.TestCase):
 cmd=${cmd//\\/mnt\\/d\\/Lakshay\\/Ctrl-World/$TEST_ROOT}
 cmd=${cmd//\\/apps\\/miniforge3\\/etc\\/profile.d\\/conda.sh/\\/dev\\/null}
 exec bash -c "$cmd" """)
+
+    def test_managed_lifecycle(self):
+        """Exercise real laptop commands and WSL payload against disposable files."""
+        import shutil
+        from scripts.reconcile import reconcile
+        from scripts.experiment_runtime import digest_file, read
+        from configs.experiment import PROBE, validate
+
+        self.mock_runner()
+        git = shutil.which("git")
+        self.fake("git", f'if [[ $1 == rev-parse && ${{!#}} == HEAD ]]; then echo fixture; else exec {git} "$@"; fi')
+        for name in ("scripts/__init__.py", "scripts/btp.conf", "scripts/btp_common.sh",
+                     "scripts/btp_sync.py", "scripts/remote_run.sh", "scripts/record_experiment.py",
+                     "scripts/experiment_runtime.py", "scripts/reconcile.py", "configs/__init__.py",
+                     "configs/experiment.py", "tests/__init__.py", "tests/synthetic_experiment.py"):
+            path = Path(name)
+            path.parent.mkdir(exist_ok=True)
+            shutil.copy(HERE.parent / name, path)
+        spec = dict(experiment="probe", dataset="fixture", seed=17, architecture="SeedProbe",
+                    module=PROBE, options={"--pairs": "input.txt"}, dependencies={"pip": "*"})
+        config = Path("configs/experiments/probe.json")
+        config.parent.mkdir()
+        config.write_text(json.dumps(spec))
+        Path("input.txt").write_text("synthetic")
+        local = ledger.start("probe", "sample", "local")
+        self.assertTrue(read(local / "metadata.json")["eligible_changes"])
+        evidence = Path("logs/lakshay-btp/sample")
+        runner = ["scripts/remote_run.sh", "--experiment", "probe", "sample", "--", *validate(spec)]
+        self.assertNotEqual(command(*runner).returncode, 0)  # no reviewed snapshot yet
+        identity = read(local / "metadata.json")["source_id"]
+        # The fixture SSH endpoint already has identical files. Exercise the
+        # zero-change review and approval path against this local copy only.
+        with patch.object(sync, "ROOT", sync.SETTINGS["project"]):
+            approval = self.review("--snapshot", identity)
+            self.review("--snapshot", identity, "--apply", approval)
+        result = command(*runner)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+        def verify(folder):
+            return reconcile(local, folder, None, ledger.verify_archive)
+
+        report = verify(evidence)
+        self.assertEqual(report["status"], "PASS", report)
+        self.assertEqual(read(evidence / "effective.json")["seeds"], {"python": 17})
+        self.assertEqual(read(evidence / "execution.json")["exit_code"], 0)
+        original = digest_file(evidence / "artifacts/sample.bin")
+        cli = [sys.executable, "scripts/record_experiment.py", "verify", "probe", "sample", "--json"]
+        result = command(*cli, "--evidence", evidence)
+        self.assertEqual(json.loads(result.stdout), report)
+        self.assertEqual(result.returncode, 0)
+        for name, change, key, expected in [
+            ("artifacts/sample.bin", b"changed", "checkpoint", "FAIL"),
+            ("artifacts/sample.bin", None, "checkpoint", "FAIL"),
+            ("artifacts/metrics.json", b'{"length":999}', "metrics", "FAIL"),
+            ("artifacts/metrics.json", None, "metrics", "FAIL"),
+            ("exit-code", b"19", "completion", "FAIL"),
+            ("exit-code", b"130", "completion", "FAIL"),
+            ("execution.json", None, "completion", "UNVERIFIED"),
+            ("effective.json", None, "effective", "UNVERIFIED"),
+        ]:
+            with self.subTest(file=name, key=key, value=change), tempfile.TemporaryDirectory() as tmp:
+                copy = Path(tmp) / "copy"
+                shutil.copytree(evidence, copy)
+                target = copy / name
+                if change is None:
+                    target.unlink()
+                else:
+                    target.write_bytes(change)
+                altered = verify(copy)
+                self.assertEqual(altered["checks"][key]["status"], expected, altered)
+                self.assertNotEqual(altered["status"], "PASS")
+                if change == b"changed":
+                    failed = command(*cli, "--evidence", copy)
+                    self.assertEqual(failed.returncode, 1)
+                    self.assertEqual(json.loads(failed.stdout)["status"], "FAIL")
+        for name, key, value, check in [
+            ("run.json", "remote_sources", {}, "source"),
+            ("run.json", "packages", {}, "dependencies"),
+            ("inputs.json", "sha256", "bad", "dataset"),
+            ("effective.json", "parsed", {"weight_decay": 1e-5}, "effective"),
+            ("effective.json", "seeds", {"python": 1}, "randomness"),
+            ("artifacts.json", "files", {}, "manifest"),
+        ]:
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                copy = Path(tmp) / "copy"
+                shutil.copytree(evidence, copy)
+                target = copy / name
+                obj = read(target)
+                obj[key] = value
+                target.write_text(json.dumps(obj))
+                self.assertEqual(verify(copy)["checks"][check]["status"], "FAIL")
+        self.assertEqual(digest_file(evidence / "artifacts/sample.bin"), original)
+        self.assertEqual(verify(evidence), report)
+        # A partial retrieval cannot be mistaken for a verified checkpoint.
+        with tempfile.TemporaryDirectory() as tmp:
+            partial = Path(tmp) / "partial"
+            shutil.copytree(evidence, partial, ignore=shutil.ignore_patterns("artifacts"))
+            self.assertEqual(verify(partial)["status"], "UNVERIFIED")
+
+        # Deliberately change only the input between laptop recording and execution.
+        ledger.start("probe", "changed", "local")
+        Path("input.txt").write_text("different")
+        runner[3] = "changed"
+        self.assertNotEqual(command(*runner).returncode, 0)
+        self.assertFalse(Path("logs/lakshay-btp/changed/artifacts/sample.bin").exists())
+        # Simulate a receiver-side deletion after the local plan has been checked.
+        Path("input.txt").write_text("synthetic")
+        ledger.start("probe", "missingfile", "local")
+        runner[3] = "missingfile"
+        remote_source = Path("tests/synthetic_experiment.py")
+        ssh = (self.root / "ssh").read_text()
+        try:
+            (self.root / "ssh").write_text(ssh.replace("cmd=", "mv tests/synthetic_experiment.py .held\ncmd=", 1))
+            result = command(*runner)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Remote source differs", result.stdout + result.stderr)
+        finally:
+            if Path(".held").exists():
+                Path(".held").rename(remote_source)
+            (self.root / "ssh").write_text(ssh)
+        Path("input.txt").write_text("synthetic")
+        for action in ("edit", "delete", "add"):
+            with self.subTest(action=action):
+                path = Path("tests/synthetic_experiment.py")
+                saved = path.read_bytes()
+                if action == "edit":
+                    path.write_text("pass")
+                elif action == "delete":
+                    path.unlink()
+                else:
+                    Path("tests/added.py").touch()
+                with self.assertRaises(ValueError):
+                    ledger.plan("probe", "sample")
+                path.write_bytes(saved)
 
     def test_generic_outputs(self):
         self.mock_runner()

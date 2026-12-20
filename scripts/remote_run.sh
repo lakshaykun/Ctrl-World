@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/btp_common.sh"
 usage() {
-    echo "Usage: $0 --list | [--tmux] [--approved-expensive] [--gpu INDEX MIN_FREE_MIB MAX_UTIL_PERCENT] NAME -- COMMAND [ARGS...]" >&2
+    echo "Usage: $0 --list | [--experiment EXPERIMENT] [--tmux] [--approved-expensive] [--gpu INDEX MIN_FREE_MIB MAX_UTIL_PERCENT] NAME -- COMMAND [ARGS...]" >&2
     exit 2
 }
 mode=foreground
+experiment=
 approved=no
 gpu=
 memory=0
@@ -15,6 +16,7 @@ while (($#)); do
             [[ $# == 1 ]] || usage
             remote 'tmux -L "$namespace" list-sessions' | display
             exit ;;
+        --experiment) valid_name "${2:-}"; experiment=$2; shift ;;
         --tmux) mode=tmux ;;
         --approved-expensive) approved=yes ;;
         --gpu)
@@ -48,6 +50,11 @@ for arg in "$@"; do
 done
 revision=$(git rev-parse --verify HEAD)
 inventory=$(python3 -I scripts/btp_sync.py --inventory)
+plan=null
+if [[ -n $experiment ]]; then
+    plan=$(python3 -B scripts/record_experiment.py plan "$experiment" "$name" --dispatch)
+fi
+inventory="[$inventory,$plan]"
 gpu_check() {
     timeout -k 3 15 nvidia-smi || return 1
     local sample free busy
@@ -63,7 +70,8 @@ import datetime, hashlib, importlib.metadata, json, os, pathlib, platform, re, s
 root = pathlib.Path.cwd()
 revision, inventory, memory, limit, *argv = sys.argv[1:]
 sources = {}
-for name in json.loads(inventory):
+names, plan = json.loads(inventory)
+for name in names:
     path = pathlib.Path(name)
     sources[name] = None
     if (path.resolve() == path.absolute() and path.is_file()
@@ -87,9 +95,46 @@ info = dict(started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat()
             python=sys.executable, version=platform.python_version(), host=platform.node(),
             gpu=os.environ["CUDA_VISIBLE_DEVICES"], min_free_mib=int(memory), max_util=int(limit),
             packages={d.name:d.version for d in importlib.metadata.distributions() if d.name})
-with (pathlib.Path(os.environ["BTP_RUN_DIR"]) / "run.json").open("x") as f:
-    json.dump(info, f, indent=2, sort_keys=True)
+run = pathlib.Path(os.environ["BTP_RUN_DIR"])
+info.update(run_id=run.name, run_dir=str(run), output_dir=os.environ["BTP_OUTPUT_DIR"],
+            log=str(run / "output.log"), kernel=platform.release(),
+            os_release=platform.freedesktop_os_release().get("PRETTY_NAME"))
+if plan:
+    identity = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
+    if identity != plan["source_id"]:
+        sys.exit("Remote source differs from recorded inventory")
+    sys.path.insert(0, str(root))
+    from scripts.experiment_runtime import environment, preflight, write_new
+    environment(info)
+    info["runtime_flags"] = {k: os.environ[k] for k in
+                             ("WANDB_MODE", "SWANLAB_MODE", "PYTHONDONTWRITEBYTECODE")}
+    preflight(plan, info)
+    write_new(run / "run.json", info)
+else:
+    with (run / "run.json").open("x") as f:
+        json.dump(info, f, indent=2, sort_keys=True)
 PY
+}
+finish_job() {
+    local code=$1 evidence_failed=0
+    trap - EXIT
+    set +e
+    if [[ ${BTP_MANAGED:-} == 1 && -f $run/run.json ]]; then
+        python -I -B - "$run" "$code" <<'PYFINAL'
+import pathlib, sys
+sys.path.insert(0, str(pathlib.Path.cwd()))
+from scripts.experiment_runtime import finalize
+finalize(pathlib.Path(sys.argv[1]), int(sys.argv[2]))
+PYFINAL
+        if [[ $? != 0 ]]; then
+            echo "Incomplete evidence" >&2
+            evidence_failed=1
+        fi
+    fi
+    date -u +%FT%TZ > "$run/finished-utc"
+    printf "%s\n" "$code" > "$run/exit-code" || exit 125
+    if (( evidence_failed && code == 0 )); then exit 125; fi
+    exit "$code"
 }
 run_job() {
     set -euo pipefail
@@ -98,7 +143,12 @@ run_job() {
     shift 6
     safe_path "$run"
     set -C
-    trap 'printf "%s\n" "$?" > "$run/exit-code"' EXIT
+    unset BTP_MANAGED
+    if [[ $inventory != *,null] ]]; then
+        export BTP_MANAGED=1 PYTHONDONTWRITEBYTECODE=1
+        unset PYTHONPATH
+    fi
+    trap 'finish_job "$?"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -120,18 +170,18 @@ run_job() {
         cmd+=("$arg")
     done
     {
-        record_job "${cmd[@]}"
         if [[ -n $gpu ]]; then gpu_check || exit 75; fi
+        record_job "${cmd[@]}" || exit 78
         "${cmd[@]}"
     } 2>&1 | tee /proc/self/fd/8
 }
-remote "$(declare -f gpu_check record_job run_job)"'
+remote "$(declare -f gpu_check record_job finish_job run_job)"'
 mode=$1; run=$runs/$2; shift 2
 safe_path "$run"
 mkdir -p "$runs"
 mkdir "$run"
 if [[ $mode == tmux ]]; then
-    job="set -eo pipefail; source \"\$1\"; conda activate \"\$2\"; shift 2; $(declare -f safe_path gpu_check record_job run_job); run_job \"\$@\""
+    job="set -eo pipefail; source \"\$1\"; conda activate \"\$2\"; shift 2; $(declare -f safe_path gpu_check record_job finish_job run_job); run_job \"\$@\""
     tmux -L "$namespace" new-session -d -s "${run##*/}" -c "$PWD" -e "PATH=$PATH" \
         -e PYTHONUNBUFFERED=1 -e PYTHONNOUSERSITE=1 \
         bash -c "$job" btp "$conda_init" "$conda_env" "$run" "$@"

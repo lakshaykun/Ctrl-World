@@ -21,6 +21,9 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from configs.experiment import SET, parser
+from scripts.experiment_runtime import checkpoint_saved, observe_scorer
+
 
 class SetScorer(nn.Module):
     """Permutation-invariant scorer for a set of six 27-D memory features."""
@@ -54,29 +57,18 @@ class SetScorer(nn.Module):
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--pairs", type=Path,
-                   default=Path("retrieval_data/teacher_pilot_500/analysis/contextual_set_pairs.npz"))
-    p.add_argument("--output-dir", type=Path,
-                   default=Path("retrieval_data/teacher_pilot_500/contextual_scorer"))
-    p.add_argument("--val-fraction", type=float, default=0.2)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--epochs", type=int, default=60)
-    p.add_argument("--batch-size", type=int, default=128)
-    p.add_argument("--learning-rate", type=float, default=1e-4)
-    p.add_argument("--weight-decay", type=float, default=1e-4)
-    p.add_argument("--margin", type=float, default=0.2)
-    p.add_argument("--patience", type=int, default=10)
-    p.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
-    return p.parse_args()
+    return parser(SET, __doc__).parse_args()
 
 
-def seed_everything(seed: int) -> None:
+def seed_everything(seed: int) -> dict:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    if torch.cuda.is_available():
+    cuda = torch.cuda.is_available()
+    if cuda:
         torch.cuda.manual_seed_all(seed)
+    return dict(python=seed, numpy=seed, torch=torch.initial_seed(),
+                cuda=seed if cuda else None)
 
 
 def load_data(path: Path):
@@ -153,7 +145,7 @@ def main() -> None:
     args = parse_args()
     if args.epochs <= 0 or args.batch_size <= 0 or args.learning_rate <= 0:
         raise ValueError("epochs, batch-size and learning-rate must be positive")
-    seed_everything(args.seed)
+    seeds = seed_everything(args.seed)
 
     preferred, less, metadata = load_data(args.pairs)
     train_idx, val_idx, train_eps, val_eps = split_by_episode(
@@ -196,6 +188,7 @@ def main() -> None:
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay
     )
+    observe_scorer(args, model, optimizer, loader, torch, seeds, train_eps, val_eps)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     best_loss = float("inf")
@@ -266,6 +259,7 @@ def main() -> None:
                 "train_episode_ids": train_eps,
                 "val_episode_ids": val_eps,
             }, args.output_dir / "best_contextual_set_scorer.pt")
+            checkpoint_saved(epoch)
         else:
             stale += 1
             if stale >= args.patience:

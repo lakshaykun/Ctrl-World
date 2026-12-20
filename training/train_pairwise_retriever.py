@@ -19,6 +19,9 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from configs.experiment import PAIR, parser
+from scripts.experiment_runtime import checkpoint_saved, observe_scorer
+
 
 class PairwiseScorer(nn.Module):
     def __init__(self, input_dim: int = 27, hidden1: int = 128, hidden2: int = 64):
@@ -36,29 +39,18 @@ class PairwiseScorer(nn.Module):
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--pairs", type=Path,
-                   default=Path("retrieval_data/teacher_pilot_500/analysis/teacher_pair_features.npz"))
-    p.add_argument("--output-dir", type=Path,
-                   default=Path("retrieval_data/teacher_pilot_500/scorer"))
-    p.add_argument("--val-fraction", type=float, default=0.2)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--epochs", type=int, default=50)
-    p.add_argument("--batch-size", type=int, default=256)
-    p.add_argument("--learning-rate", type=float, default=1e-4)
-    p.add_argument("--weight-decay", type=float, default=1e-4)
-    p.add_argument("--margin", type=float, default=0.2)
-    p.add_argument("--patience", type=int, default=8)
-    p.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
-    return p.parse_args()
+    return parser(PAIR, __doc__).parse_args()
 
 
-def seed_everything(seed: int) -> None:
+def seed_everything(seed: int) -> dict:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    if torch.cuda.is_available():
+    cuda = torch.cuda.is_available()
+    if cuda:
         torch.cuda.manual_seed_all(seed)
+    return dict(python=seed, numpy=seed, torch=torch.initial_seed(),
+                cuda=seed if cuda else None)
 
 
 def load_pairs(path: Path) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]]]:
@@ -135,7 +127,7 @@ def main() -> None:
     args = parse_args()
     if args.epochs <= 0 or args.batch_size <= 0 or args.learning_rate <= 0:
         raise ValueError("epochs, batch-size and learning-rate must be positive")
-    seed_everything(args.seed)
+    seeds = seed_everything(args.seed)
 
     preferred, less, metadata = load_pairs(args.pairs)
     train_idx, val_idx, train_eps, val_eps = split_by_episode(
@@ -172,6 +164,7 @@ def main() -> None:
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay
     )
+    observe_scorer(args, model, optimizer, loader, torch, seeds, train_eps, val_eps)
 
     out_dir = args.output_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -233,6 +226,7 @@ def main() -> None:
                 "train_episode_ids": train_eps,
                 "val_episode_ids": val_eps,
             }, out_dir / "best_pairwise_scorer.pt")
+            checkpoint_saved(epoch)
         else:
             epochs_without_improvement += 1
             if epochs_without_improvement >= args.patience:

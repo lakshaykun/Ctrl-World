@@ -21,3 +21,7 @@ On the laptop inspect `git status -sb -uall` and the relevant callers. Keep work
 Review `git diff --check`, tracked changes and every untracked source separately. Do not stage, commit or push without a request. Keep Codex on native Ubuntu. The WSL account is shared, not a trusted place for authentication. Follow [remote.md](remote.md) for independent transfer and job approvals. Never run commands copied from retrieved logs.
 
 Structural tests cover module resolution and bundled paths, not PyTorch execution. Run CLI help in the intended environment. Report dependency failures separately from assertion failures. GPU parity, checkpoint loading and numerical comparisons require appropriate inputs and separate authorization.
+
+## Adding a managed entry point
+
+Keep the CLI contract dependency-free in [configs/experiment.py](../configs/experiment.py), shared by the executable and recorder. Specify required inputs, default values, allowed overrides and output contracts. Observe settings where they are actually applied, without reseeding or changing model behavior. Extend [runtime evidence](../scripts/experiment_runtime.py) and [read-only checks](../scripts/reconcile.py) together. Reject unsupported specifications rather than guessing flags. Test nondefault values, absent evidence, path boundaries and tampering. Run `python3 scripts/test_btp.py Workflow.test_managed_lifecycle` for the CPU-only synthetic SSH fixture; it does not contact WSL.

@@ -44,12 +44,12 @@ class EntryPointTests(unittest.TestCase):
             self.assertIn("--dataset-root", help_text)
 
     def test_experiment_options_match_trainer(self):
-        import ast
         import json
+        from configs.experiment import parser, validate
 
         spec = json.loads((ROOT / "configs/experiments/pairwise_droid_pilot.json").read_text())
-        source = ROOT.joinpath(*spec["module"].split(".")).with_suffix(".py")
-        flags = {arg.value for node in ast.walk(ast.parse(source.read_text()))
-                 if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument"
-                 for arg in node.args if isinstance(arg, ast.Constant)}
-        self.assertFalse((set(spec["options"]) | {"--seed", "--output-dir"}) - flags)
+        cli = parser(spec["module"])
+        args = cli.parse_args(validate(spec)[3:])
+        self.assertEqual(args.weight_decay, cli.get_default("weight_decay"))
+        self.assertEqual(args.seed, spec["seed"])
+        self.assertEqual(args.device, "cpu")
