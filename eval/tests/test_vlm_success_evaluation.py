@@ -480,7 +480,7 @@ class ExistingEvaluatorRegressionTests(unittest.TestCase):
                 ]
             )
             with (
-                patch.dict(sys.modules, {"config": config_module}),
+                patch.dict(sys.modules, {"configs.world_model": config_module}),
                 patch(
                     "eval.scripts.vlm_success_evaluation.resolve_model_revision",
                     return_value="resolved-revision",

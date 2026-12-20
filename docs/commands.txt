@@ -1,10 +1,16 @@
+# Historical command examples, not a script. Do not run as a batch.
+# See README.md, docs/remote.md and docs/EXPERIMENTS.md first. Replace all
+# output paths with fresh destinations; never overwrite recorded results.
+# The optimized extractor exposes one frame batch size, not separate resize
+# and VAE controls. Its current CLI has no profiling flag.
+
 sudo apt install ffmpeg
 
-CUDA_VISIBLE_DEVICES=0 python scripts/rollout_replay_traj.py  --dataset_root_path dataset_example --dataset_meta_info_path dataset_meta_info --dataset_names droid_subset --svd_model_path checkpoints/svd --clip_model_path checkpoints/clip --ckpt_path checkpoints/ctrl-world/checkpoint-10000.pt
+CUDA_VISIBLE_DEVICES=0 python -m inference.replay_baseline  --dataset_root_path dataset_example --dataset_meta_info_path dataset_meta_info --dataset_names droid_subset --svd_model_path checkpoints/svd --clip_model_path checkpoints/clip --ckpt_path checkpoints/ctrl-world/checkpoint-10000.pt
 
-python scripts/evaluate_video_metrics.py   --data_dir synthetic_traj/Rollouts_replay/evaluation_data   --output_root evaluation_results   --metrics psnr ssim lpips fid fvd   --device cuda
+python -m eval.scripts.legacy.evaluate_video_metrics   --data_dir synthetic_traj/Rollouts_replay/evaluation_data   --output_root evaluation_results   --metrics psnr ssim lpips fid fvd   --device cuda
 
-CUDA_VISIBLE_DEVICES=0 python scripts/rollout_replay_traj_new.py \
+CUDA_VISIBLE_DEVICES=0 python -m inference.replay_dynamic_memory \
   --task_type replay \
   --dataset_names droid \
   --dataset_root_path dataset_example \
@@ -13,7 +19,7 @@ CUDA_VISIBLE_DEVICES=0 python scripts/rollout_replay_traj_new.py \
   --clip_model_path checkpoints/clip \
   --ckpt_path checkpoints/ctrl-world/checkpoint-10000.pt
 
-CUDA_VISIBLE_DEVICES=0 python scripts/rollout_replay_traj_new.py \
+CUDA_VISIBLE_DEVICES=0 python -m inference.replay_dynamic_memory \
   --task_type replay \
   --dataset_names droid_subset \
   --dataset_root_path dataset_example \
@@ -26,43 +32,32 @@ CUDA_VISIBLE_DEVICES=0 python scripts/rollout_replay_traj_new.py \
   --skip_video
 
 
-accelerate launch dataset_example/extract_latent.py \
+accelerate launch --module preprocessing.extract_latent \
   --droid_hf_path data/droid_1.0.1 \
   --droid_output_path dataset_example/droid \
   --svd_path checkpoints/svd \
   --split train
 
-python dataset_example/extract_latent_optimized.py \
+python -m preprocessing.extract_latent_optimized \
     --droid_hf_path data/droid_1.0.1 \
     --droid_output_path dataset_example/droid \
     --svd_path checkpoints/svd \
     --split train \
-    --vae_batch_size 48 \
-    --resize_batch_size 48 \
-    --profile
+    --batch_size 48
 
-CUDA_VISIBLE_DEVICES=0 python dataset_example/extract_latent_optimized_v2.py \
-    --droid_hf_path /cephfs/shared/droid_hf/droid_1.0.1 \
+CUDA_VISIBLE_DEVICES=0 python -m preprocessing.extract_latent_optimized_v2 \
+    --droid_hf_path data/droid_1.0.1 \
     --droid_output_path dataset_example/droid_subset \
-    --svd_path /cephfs/shared/llm/stable-video-diffusion-img2vid \
+    --svd_path checkpoints/svd \
     --batch_size 128 \
     --precision fp16 \
     --split train
 
-python dataset_meta_info/create_meta_info.py \
+python -m preprocessing.create_meta_info \
   --droid_output_path dataset_example/droid \
   --dataset_name droid \
   --split train \
   --workers 8
-
-git fetch --all
-git reset --hard origin/main
-
-pgrep -af 'rollout_replay_traj_new.py'
-kill -CONT 811193
-kill -TERM 450878
-
-
 
 FID_DIR="$(python -c 'import torch; print(torch.hub.get_dir())')/checkpoints"
 mkdir -p "$FID_DIR"
@@ -144,34 +139,33 @@ CUDA_VISIBLE_DEVICES=0 python -m eval.scripts.run_evaluation \
 
 
 
-chmod +x run_inference_eval_v2.sh
-./run_inference_eval_v2.sh
+bash scripts/experiments/run_inference_eval_v2.sh
 
 
-python scripts/build_retrieval_manifest.py \
+python -m retrieval.build_retrieval_manifest \
     --dataset-root dataset_example/droid \
     --output-dir retrieval_data/manifests_test \
     --max-episodes 5 \
     --check-latent-files
 
-python scripts/build_retrieval_manifest.py \
+python -m retrieval.build_retrieval_manifest \
     --dataset-root dataset_example/droid \
     --output-dir retrieval_data/manifests \
     --check-latent-files
 
-python scripts/audit_retrieval_manifest.py \
+python -m retrieval.audit_retrieval_manifest \
     --manifest-dir retrieval_data/manifests \
     --candidate-count 24 \
     --target-count 5 \
     --output retrieval_data/manifests/audit_report.json
 
-python scripts/build_retrieval_features.py \
+python -m retrieval.build_retrieval_features \
     --max-windows 128 \
     --shard-size 64 \
     --output-dir retrieval_data/features_smoke
 
 
-CUDA_VISIBLE_DEVICES=0 python scripts/generate_teacher_pilot.py \
+CUDA_VISIBLE_DEVICES=0 python -m retrieval.generate_teacher_pilot \
   --dataset-root dataset_example/droid \
   --manifest retrieval_data/manifests/train.jsonl \
   --output-dir retrieval_data/teacher_pilot_500 \
@@ -185,14 +179,14 @@ CUDA_VISIBLE_DEVICES=0 python scripts/generate_teacher_pilot.py \
   --seed 42
 
 
-python scripts/analyze_teacher_pairs.py \
+python -m retrieval.analyze_teacher_pairs \
   --teacher-json retrieval_data/teacher_pilot_50/teacher_pairs_pilot.json \
   --feature-dir retrieval_data/features \
   --split train \
   --output-dir retrieval_data/teacher_pilot_50/analysis
 
 
-python scripts/train_pairwise_retriever.py \
+python -m training.train_pairwise_retriever \
   --pairs retrieval_data/teacher_pilot_500/analysis/teacher_pair_features.npz \
   --output-dir retrieval_data/teacher_pilot_500/scorer \
   --val-fraction 0.2 \
@@ -203,13 +197,13 @@ python scripts/train_pairwise_retriever.py \
   --seed 42 \
   --device cuda
 
-python scripts/build_contextual_set_pairs.py \
+python -m retrieval.build_contextual_set_pairs \
   --teacher-json retrieval_data/teacher_pilot_500/teacher_pairs_pilot.json \
   --feature-dir retrieval_data/features \
   --split train \
   --output retrieval_data/teacher_pilot_500/analysis/contextual_set_pairs.npz
 
-python scripts/train_contextual_set_scorer.py \
+python -m training.train_contextual_set_scorer \
   --pairs retrieval_data/teacher_pilot_500/analysis/contextual_set_pairs.npz \
   --output-dir retrieval_data/teacher_pilot_500/contextual_scorer \
   --val-fraction 0.2 \
@@ -222,7 +216,7 @@ python scripts/train_contextual_set_scorer.py \
   --device cuda
 
 
-python scripts/compare_retriever_models.py \
+python -m eval.scripts.compare_retriever_models \
   --candidate-pairs retrieval_data/teacher_pilot_500/analysis/teacher_pair_features.npz \
   --contextual-pairs retrieval_data/teacher_pilot_500/analysis/contextual_set_pairs.npz \
   --candidate-checkpoint retrieval_data/teacher_pilot_500/scorer/best_pairwise_scorer.pt \

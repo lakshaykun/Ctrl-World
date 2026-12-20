@@ -4,7 +4,6 @@ import random
 import warnings
 import traceback
 import argparse
-from omegaconf import OmegaConf
 from tqdm import tqdm
 from torchvision import transforms as T
 import torch
@@ -198,7 +197,7 @@ class Dataset_mix(Dataset):
 
 if __name__ == "__main__":
 
-    from config import wm_args
+    from configs.world_model import wm_args
     args = wm_args()
     train_dataset = Dataset_mix(args,mode="val")
     train_loader = torch.utils.data.DataLoader(

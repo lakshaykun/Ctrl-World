@@ -1,0 +1,18 @@
+{
+  "experiment": "pairwise_droid_pilot",
+  "dataset": "droid_teacher_pilot_500",
+  "architecture": "PairwiseScorer",
+  "seed": 42,
+  "module": "training.train_pairwise_retriever",
+  "options": {
+    "--pairs": "retrieval_data/teacher_pilot_500/analysis/teacher_pair_features.npz",
+    "--val-fraction": 0.2,
+    "--epochs": 50,
+    "--batch-size": 256,
+    "--learning-rate": 0.0001,
+    "--weight-decay": 0.00001,
+    "--margin": 0.2,
+    "--patience": 8,
+    "--device": "cpu"
+  }
+}

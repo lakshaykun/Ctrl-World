@@ -1,3 +1,5 @@
+> Paths below use the current layout. Commit identifiers refer to the original inspection.
+
 # Ctrl-World: Dataset and Repository Inspection Notes
 
 **Purpose:** Preserve verified inspection findings so future
@@ -82,7 +84,7 @@ The original raw arrays stored in the same annotation had length 167:
 
 The repository extraction code downsamples observations by `rgb_skip=3`,
 producing a 5 FPS sequence from the original 15 Hz stream. In
-`extract_latent.py`, states and joints are selected with `[::rgb_skip]`,
+`preprocessing/extract_latent.py`, states and joints are selected with `[::rgb_skip]`,
 and their lengths are checked against the processed video frame count.
 
 **Observed conclusion:** the sample's downsampled states, joints and
@@ -190,7 +192,7 @@ during inspection.
   ----------------------------------------------------------------------------------------------------------------------
   File                                  Blob SHA observed                            Relevant behavior
   ------------------------------------- -------------------------------------------- -----------------------------------
-  `dataset_example/extract_latent.py`   `7d810cebd0703bfbab3e19723e78e31109707808`   Reads DROID metadata and parquet
+  `preprocessing/extract_latent.py`   `7d810cebd0703bfbab3e19723e78e31109707808`   Reads DROID metadata and parquet
                                                                                      data; extracts three camera videos
                                                                                      and VAE latents; downsamples states
                                                                                      and joints by `rgb_skip`; writes
@@ -201,18 +203,18 @@ during inspection.
                                                                                      `(T,4,72,40)` per frame, loads text
                                                                                      and state/action conditioning.
 
-  `config.py`                           `90ef91ea98bb21a4fed57486c58dfeb623422c95`   Defines `num_frames=5`,
+  `configs/world_model.py`                           `90ef91ea98bb21a4fed57486c58dfeb623422c95`   Defines `num_frames=5`,
                                                                                      `num_history=6`, `action_dim=7`,
                                                                                      `down_sample=3`, and default
                                                                                      `history_idx=[0,0,-12,-9,-6,-3]`.
 
-  `models/dynamic_memory.py`            `d0a854f4e7ce380a6c327f67369e5afefbb80d81`   V1 heuristic dynamic memory
+  `models/memory/dynamic_memory_v1.py`            `d0a854f4e7ce380a6c327f67369e5afefbb80d81`   V1 heuristic dynamic memory
                                                                                      selection.
 
-  `models/dynamic_memory_v2.py`         `cb5b28124aa7414eb7058b68cc3b952971d9be77`   V2 action-first heuristic with
+  `models/memory/dynamic_memory_v2.py`         `cb5b28124aa7414eb7058b68cc3b952971d9be77`   V2 action-first heuristic with
                                                                                      temporal coverage/diversity.
 
-  `scripts/rollout_replay_traj.py`      `90ef91ea98bb21a4fed57486c58dfeb623422c95`   Replay rollout and world-model
+  `inference/replay_baseline.py`      `90ef91ea98bb21a4fed57486c58dfeb623422c95`   Replay rollout and world-model
                                                                                      conditioning; see discrepancy note
                                                                                      below.
   ----------------------------------------------------------------------------------------------------------------------
@@ -234,7 +236,7 @@ during inspection.
 history_idx = [0, 0, -8, -6, -4, -2]
 ```
 
--   `config.py` separately defines:
+-   `configs/world_model.py` separately defines:
 
 ``` python
 history_idx = [0, 0, -12, -9, -6, -3]

@@ -17,7 +17,7 @@
 
 ## Recorded 500-window generation command
 ```bash
-CUDA_VISIBLE_DEVICES=0 python scripts/generate_teacher_pilot.py \
+CUDA_VISIBLE_DEVICES=0 python -m retrieval.generate_teacher_pilot \
   --dataset-root dataset_example/droid \
   --manifest retrieval_data/manifests/train.jsonl \
   --output-dir retrieval_data/teacher_pilot_500 \

@@ -88,7 +88,7 @@ The contextual model has a better observed validation accuracy and hinge loss, b
 - Contextual pairs: `retrieval_data/teacher_pilot_500/analysis/contextual_set_pairs.npz`
 - Checkpoint: `retrieval_data/teacher_pilot_500/contextual_scorer/best_contextual_set_scorer.pt`
 - Report: `retrieval_data/teacher_pilot_500/contextual_scorer/training_report.json`
-- Training script: `scripts/train_contextual_set_scorer.py`
+- Training script: `training/train_contextual_set_scorer.py`
 
 Repository training script SHA observed on `main`: `375608585bf8d62a2b710be49a121fd8965c48c1`.
 

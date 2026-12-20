@@ -21,7 +21,7 @@ Generate pairwise preferences by measuring how one-memory replacements affect fu
 The available remote hardware was reported as an NVIDIA RTX A6000 and 64 GB system RAM. This report does not independently verify the GPU used for each recorded run.
 
 ## Procedure
-Script: `scripts/generate_teacher_pilot.py`
+Script: `retrieval/generate_teacher_pilot.py`
 
 For each selected window, the script loads annotation states and three camera latent tensors, reads 24 candidates, selects six approximately evenly spaced anchor positions, constructs current latent separately, and forms an action/state sequence from six historical states plus five future target states. It generates one initial diffusion noise tensor, runs the anchor set, then performs one-memory replacements. For each replacement, it also replaces the corresponding historical state/action conditioning, sorts memories chronologically and reuses the same noise, current latent, instruction, future actions and targets. Predictions are compared with the same ground-truth future latents.
 
@@ -63,7 +63,7 @@ Output:
 
 Analysis command:
 ```bash
-python scripts/analyze_teacher_pairs.py \
+python -m retrieval.analyze_teacher_pairs \
   --teacher-json retrieval_data/teacher_pilot_500/teacher_pairs_pilot.json \
   --feature-dir retrieval_data/features \
   --split train \
@@ -108,7 +108,7 @@ The 80.4% mixed-window rate indicates that different replacements often had diff
 The proportions are descriptively similar. This is not a formal significance test. Pair comparisons are clustered within windows and should not be treated as 2,000 independent samples.
 
 ## Analysis outputs
-`scripts/analyze_teacher_pairs.py` created:
+`retrieval/analyze_teacher_pairs.py` created:
 - `preferred_features`: 27-D preferred candidate features.
 - `less_preferred_features`: 27-D less-preferred candidate features.
 - `metadata_json`: comparison/window metadata.

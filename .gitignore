@@ -11,16 +11,27 @@ model_ckpt*
 synthetic_traj/Rollout*
 dataset_example/droid_subset/annotation/val_old*
 dataset_example/droid_new_setup_eval*
-dataset_example/droid
 .vscode
 process.py
 dataset_example/droid
 dataset_meta_info/droid
 synthetic_traj/Rollouts_replay_droid
-# eval/results/droid
 eval/weights
 checkpoints
 logs
-data\droid_1.0.1
+/data/droid_1.0.1/
 *sample_checkpoints*
 *metrics_per_frame.csv
+# Local credentials and downloaded experiments
+.env*
+.aws/
+.codex/
+remote-results/
+
+# New research runs (tracked historical evidence stays tracked)
+/outputs/
+/retrieval_data/
+/eval/results/*
+!/eval/results/.gitkeep
+/droid_benchmark_v1/
+/evaluation_results/

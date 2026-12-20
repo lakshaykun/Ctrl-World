@@ -27,7 +27,7 @@ Two example episodes were explicitly inspected:
 Three camera views are concatenated vertically for model input, giving `(T, 4, 72, 40)`. These checks cover the two inspected examples, not every latent file. The teacher generator validates latent tensors as it loads episodes.
 
 ## Stage 1 — Manifest generation
-Script: `scripts/build_retrieval_manifest.py`
+Script: `retrieval/build_retrieval_manifest.py`
 
 Each window has 24 historical candidates and five future targets. Candidate indices are strictly before the current frame; target indices begin at the current frame and are contiguous. Train and validation are episode-disjoint.
 
@@ -36,7 +36,7 @@ Each window has 24 historical candidates and five future targets. Candidate indi
 | Train | 15,371 | 12,010 | 183,937 | 3,361 |
 | Validation | 952 | 755 | 11,720 | 197 |
 
-Audit script: `scripts/audit_retrieval_manifest.py`
+Audit script: `retrieval/audit_retrieval_manifest.py`
 
 Recorded audit passed:
 - 183,937 train windows; 11,720 validation windows.
@@ -48,7 +48,7 @@ Recorded audit passed:
 The manifest audit validates JSONL structure and temporal/index constraints; it does not validate every latent tensor's numerical contents.
 
 ## Stage 2 — Feature extraction
-Script: `scripts/build_retrieval_features.py`
+Script: `retrieval/build_retrieval_features.py`
 
 CPU-only feature generation reads annotations and state statistics. It does not instantiate Ctrl-World or use target visual latents as scorer inputs. Each window produces `(24, 27)` features.
 

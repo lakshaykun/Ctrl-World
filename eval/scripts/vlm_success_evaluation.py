@@ -836,10 +836,10 @@ def resolve_dataset_directory(
 ) -> Path:
     """Resolve the DROID dataset through the replay configuration's path mapping."""
     try:
-        from config import wm_args
+        from configs.world_model import wm_args
     except ImportError as exc:
         raise RuntimeError(
-            "Could not import config.wm_args; run the evaluator from the repository root "
+            "Could not import configs.world_model.wm_args; run the evaluator from the repository root "
             "in the project environment."
         ) from exc
     defaults = wm_args(task_type="replay")

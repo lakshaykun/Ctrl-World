@@ -80,7 +80,7 @@ Consequently, the current model is asked to learn a context-dependent preference
 
 - Checkpoint: `retrieval_data/teacher_pilot_500/scorer/best_pairwise_scorer.pt`
 - Report: `retrieval_data/teacher_pilot_500/scorer/training_report.json`
-- Training script: `scripts/train_pairwise_retriever.py`
+- Training script: `training/train_pairwise_retriever.py`
 
 Repository training script SHA observed on `main`: `7dc95fda0941e8a5562e38ed54158c5635044335`.
 
