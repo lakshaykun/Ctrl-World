@@ -121,12 +121,14 @@ class agent():
         ndata = 2 * (data - data_min) / (data_max - data_min + eps) - 1
         return np.clip(ndata, clip_min, clip_max)
 
-    def get_traj_info(self, id, start_idx=0, steps=8):
+    def get_traj_info(self, id, start_idx=0, steps=8, *, split="val"):
+        if split not in ("train", "val"):
+            raise ValueError("unsupported replay split")
         val_dataset_dir = self.args.val_dataset_dir
         args = self.args
         skip = args.skip_step
         num_frames = steps
-        annotation_path = f"{val_dataset_dir}/annotation/val/{id}.json"
+        annotation_path = f"{val_dataset_dir}/annotation/{split}/{id}.json"
         with open(annotation_path) as f:
             anno = json.load(f)
 
@@ -181,7 +183,7 @@ class agent():
 
         return car_action, joint_pos, video_dict, video_latent, instruction, frames_ids
 
-    def forward_wm(self, action_cond, video_latent_true, video_latent_cond, his_cond=None, text=None):
+    def forward_wm(self, action_cond, video_latent_true, video_latent_cond, his_cond=None, text=None, *, validate=False):
         args = self.args
         image_cond = video_latent_cond
 
@@ -234,6 +236,8 @@ class agent():
             decoded_video.append(pipeline.vae.decode(chunk, **decode_kwargs).sample)
         true_video = torch.cat(decoded_video,dim=0)
         true_video = true_video.reshape(bsz,frame_num,*true_video.shape[1:])
+        if validate and not torch.isfinite(true_video).all():
+            raise ValueError("nonfinite decoded true_video")
         true_video = ((true_video / 2.0 + 0.5).clamp(0, 1)*255)
         true_video = true_video.detach().to(torch.float32).cpu().numpy().transpose(0,1,3,4,2).astype(np.uint8) #(2,16,256,256,3)
 
@@ -248,6 +252,8 @@ class agent():
             decoded_video.append(pipeline.vae.decode(chunk, **decode_kwargs).sample)
         videos = torch.cat(decoded_video,dim=0)
         videos = videos.reshape(bsz,frame_num,*videos.shape[1:])
+        if validate and not torch.isfinite(videos).all():
+            raise ValueError("nonfinite decoded videos")
         videos = ((videos / 2.0 + 0.5).clamp(0, 1)*255)
         videos = videos.detach().to(torch.float32).cpu().numpy().transpose(0,1,3,4,2).astype(np.uint8)
 
