@@ -220,3 +220,52 @@ class Device(unittest.TestCase):
         self.assertEqual(
             choose("srhs", ctx, 0, SRHS(48, 7, 7).cuda().eval())[0], [0] * 6
         )
+
+
+class Monitor(unittest.TestCase):
+    def test_status_requires_exit_and_validation(self):
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        # Execute the same isolated, stdlib-only status reader as the SSH monitor.
+        source = (
+            Path("scripts/check_history.sh")
+            .read_text()
+            .split('<< "PY"\n', 1)[1]
+            .split("\nPY'", 1)[0]
+        )
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "run"
+
+            def check(session="no"):
+                out = subprocess.check_output(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        "-c",
+                        source,
+                        str(root),
+                        session,
+                        "--json",
+                    ]
+                )
+                return json.loads(out)
+
+            self.assertEqual(check()["state"], "NOT_STARTED")
+            (root / "artifacts").mkdir(parents=True)
+            self.assertEqual(check("yes")["state"], "QUEUED")
+            status = root / "artifacts/status.json"
+            job = dict(state="RUNNING", total=1, done=0)
+            status.write_text(json.dumps(dict(state="RUNNING", jobs=dict(smoke=job))))
+            self.assertEqual(check()["jobs"]["smoke"]["state"], "INTERRUPTED")
+            self.assertEqual(check("yes")["state"], "RUNNING")
+            job.update(state="COMPLETED", done=1, validated=True)
+            status.write_text(json.dumps(dict(state="COMPLETED", jobs=dict(smoke=job))))
+            self.assertFalse(check()["required_success"])
+            (root / "exit-code").write_text("0")
+            self.assertTrue(check()["required_success"])
+            (root / "exit-code").write_text("1")
+            self.assertFalse(check()["required_success"])
