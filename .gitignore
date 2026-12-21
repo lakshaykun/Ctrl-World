@@ -35,3 +35,6 @@ remote-results/
 !/eval/results/.gitkeep
 /droid_benchmark_v1/
 /evaluation_results/
+
+
+temp
