@@ -9,6 +9,30 @@ except ImportError:
 
 
 class Batch(unittest.TestCase):
+    def test_phhs_followup(self):
+        from scripts.experiments.history_batch import PHHS_SPEC, sources
+
+        cfg = json.loads(PHHS_SPEC.read_text())
+        original = json.loads(SPEC.read_text())
+        used = {i for stage in ("fit", "smoke", "pilot", "full")
+                for i in original[stage]["ids"]}
+        self.assertFalse(used.intersection(cfg["group_hashes"]))
+        self.assertIn(str(PHHS_SPEC), sources(PHHS_SPEC))
+        self.assertNotIn(str(PHHS_SPEC), sources())
+        jobs = plan(cfg)["jobs"]
+        self.assertEqual(jobs["fit-phhs"]["total"], 2400)
+        self.assertNotIn("fit-spaced", jobs)
+        self.assertEqual(sum(j["total"] for j in jobs.values()), 2910)
+        self.assertGreater(cfg["smoke"]["steps"], 7)
+        cfg["fit"]["offsets"] = [0, 36]
+        with self.assertRaisesRegex(ValueError, "disjoint"):
+            plan(cfg)
+        cfg["fit"]["offsets"] = [0, 40]
+        groups = cfg["group_hashes"]
+        groups[cfg["pilot"]["ids"][0]] = groups[cfg["fit"]["ids"][0]]
+        with self.assertRaisesRegex(ValueError, "recording group"):
+            plan(cfg)
+
     def test_dependencies(self):
         cfg = json.loads(SPEC.read_text())
         for failure in ("smoke-baseline", "smoke-srhs", None):
@@ -59,12 +83,88 @@ class HistoryTests(unittest.TestCase):
         self.plan = torch.full((5, 7), 9.0)
         self.ctx = context(self.records, self.plan)
 
+    def test_windows(self):
+        from training.history_selection import window_order
+        from scripts.experiments.history_batch import PHHS_SPEC
+
+        config = json.loads(PHHS_SPEC.read_text())["fit"]
+        schedule = list(window_order(config))
+        self.assertEqual(schedule, list(window_order(config)))
+        self.assertEqual(len(schedule), 2400)
+        self.assertNotEqual(schedule[0][0], schedule[200][0])
+        for epoch in range(12):
+            self.assertEqual(
+                sorted((i, t) for _, i, t, e in schedule if e == epoch),
+                sorted((i, t) for i in config["ids"] for t in (0, 40)),
+            )
+        legacy = list(window_order(json.loads(SPEC.read_text())["fit"]))
+        self.assertEqual([i for i, *_ in legacy], [k // 12 for k in range(96)])
+
+    def test_training_window_offset(self):
+        from unittest.mock import patch
+        import numpy as np
+        from training.history_selection import training_window
+
+        class Model:
+            device = "cpu"
+
+            def get_traj_info(self, identity, start_idx, steps, split):
+                times = np.arange(start_idx, start_idx + steps)
+                views = torch.tensor(times).float()[:, None, None, None]
+                poses = np.repeat(times[:, None], 7, axis=1)
+                return poses, None, None, [views.expand(-1, 4, 24, 40)] * 3, "test", times
+
+        with patch("training.history_selection.predictor"):
+            ctx, oracle = training_window(Model(), "1", 40, 8, 72)
+        self.assertEqual(ctx.current_time, 32)
+        self.assertEqual(ctx.actions[:, 0].tolist(), [72, 73, 74, 75, 76])
+        self.assertEqual(oracle.y.shape, (5, 11520))
+        self.assertEqual(oracle.y[:, 0].tolist(), [72, 73, 74, 75, 76])
+
+    def test_teacher_cache_equivalence(self):
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        from training.history_selection import fit
+
+        calls = []
+
+        def teacher(current, actions, memory, **kwargs):
+            calls.append(1)
+            return torch.full((5, 11520), float(memory["end"].sum()) / 100)
+
+        config = dict(ids=["1"], offsets=[0, 40], seed=71, epochs=2,
+                      boundaries=8, lr=0.001)
+        inputs = torch.ones(37, 7), [torch.ones(37, 4, 24, 40)] * 3, "test"
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "training.history_selection.episode", return_value=inputs
+        ), patch("training.history_selection.predictor", return_value=teacher):
+            args = (type("Model", (), {"device": "cpu"})(), "phhs", config, lambda _: None)
+            expected, losses = fit(*args)
+            hashes = {}
+            for warm in (False, True):
+                calls.clear()
+                actual, observed = fit(*args, cache_dir=Path(tmp), cache_hashes=hashes)
+                self.assertEqual(observed, losses)
+                self.assertEqual(len(calls), 0 if warm else 68)
+                for a, b in zip(expected.parameters(), actual.parameters()):
+                    self.assertTrue(torch.equal(a, b))
+            (Path(tmp) / "0.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                fit(*args, cache_dir=Path(tmp), cache_hashes=hashes)
+
     def test_alignment(self):
         from models.memory.history_selection.replay import choose, pack, slots, context
 
         for n in range(10):
             c = context(self.records[: n + 1], torch.full((5, 7), float(n)))
             idx, _ = choose("baseline", c, 0)
+            spaced, _ = choose("spaced", c, 0)
+            self.assertEqual(spaced.count(0), max(6 - n, 0))
+            self.assertEqual(len(set(spaced) - {0}), min(n, 6))
+            self.assertEqual(spaced[-1], n)
+            if n == 9:
+                self.assertEqual(spaced, [1, 3, 4, 6, 7, 9])
             actual = [0] * 24 + list(range(1, n + 1))
             self.assertEqual(idx, [actual[k] for k in (0, 0, -8, -6, -4, -2)])
         state = torch.get_rng_state()
@@ -143,11 +243,11 @@ class HistoryTests(unittest.TestCase):
             device = "cpu"
             seen = []
 
-            def get_traj_info(self, identity, steps, split):
+            def get_traj_info(self, identity, steps, split, start_idx=0):
                 views = [torch.full((steps, 4, 24, 40), 99.0) for _ in range(3)]
                 for v in views:
                     v[0] = 0
-                return np.zeros((steps, 7)), None, None, views, "test", np.arange(steps)
+                return np.zeros((steps, 7)), None, None, views, "test", np.arange(start_idx, start_idx + steps)
 
             def forward_wm(self, cond, reference, current, his_cond, **kwargs):
                 self.seen.append(current.mean().item())
@@ -169,6 +269,18 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(
                 load_sample(next(Path(d).glob("*.npz"))).trajectory_id, "test"
             )
+
+            with patch("eval.scripts.history_metrics.evaluate", return_value={}):
+                prefix = {}
+                fake.seen.clear()
+                replay(fake, "recent", None, "test", 8, 17, Path(d), prefix_cache=prefix)
+                self.assertEqual(len(prefix), 7)
+                result = replay(fake, "spaced", None, "test", 8, 17, Path(d), prefix_cache=prefix)
+                self.assertEqual(len(fake.seen), 9)
+                self.assertEqual([h["prefix_cache_hit"] for h in result["history"]],
+                                 [True] * 7 + [False])
+                replay(fake, "spaced", None, "test", 1, 29, Path(d), prefix_cache=prefix)
+                self.assertEqual(len(fake.seen), 10)
 
 
 class Resume(unittest.TestCase):

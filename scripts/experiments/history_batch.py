@@ -1,6 +1,7 @@
 """Serial BTP job; plan mode is local, lightweight and read-only."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -10,7 +11,8 @@ import time
 import traceback
 
 SPEC = Path("configs/experiments/history_selection.json")
-CONTROLS = {"baseline", "recent", "random"}
+PHHS_SPEC = Path("configs/experiments/phhs_followup.json")
+CONTROLS = {"baseline", "recent", "random", "spaced"}
 STAGES = ("smoke", "pilot", "full")
 
 
@@ -22,8 +24,8 @@ def digest(path):
     return h.hexdigest()
 
 
-def sources():
-    names = [str(SPEC), "scripts/__init__.py", "scripts/experiments/history_batch.py"]
+def sources(spec=SPEC):
+    names = [str(spec), "scripts/__init__.py", "scripts/experiments/history_batch.py"]
     for package, modules in {
         "configs": "world_model",
         "models": "ctrl_world utils pipeline_ctrl_world pipeline_stable_video_diffusion unet_spatio_temporal_condition",
@@ -74,6 +76,26 @@ def plan(cfg):
         or cfg["fit"]["lr"] <= 0
     ):
         raise ValueError("invalid fit settings")
+    fit = cfg["fit"]
+    offsets = fit.get("offsets", [0])
+    if not offsets or any(type(x) is not int or x < 0 for x in offsets):
+        raise ValueError("need nonnegative frame offsets")
+    width = 4 * (fit["boundaries"] + 1) + 1
+    if any(b - a < width for a, b in zip(offsets, offsets[1:])):
+        raise ValueError("training windows must be ordered and disjoint")
+    if "offsets" in fit:
+        groups = cfg["group_hashes"]
+        selected = [i for stage in ("fit", *STAGES) for i in cfg[stage]["ids"]]
+        if set(groups) != set(selected):
+            raise ValueError("incomplete recording group manifest")
+        counts = Counter(groups[i] for i in fit["ids"])
+        held = [groups[i] for stage in STAGES for i in cfg[stage]["ids"]]
+        if (len(set(held)) != len(held) or set(held).intersection(counts)
+                or max(counts.values(), default=0) > cfg["train_group_cap"]):
+            raise ValueError("overlapping or overrepresented recording group")
+        if any(len(h) != 64 or set(h) - set("0123456789abcdef")
+               for h in [*groups.values(), cfg["input_id"]]):
+            raise ValueError("invalid group or input hash")
     jobs = {}
     seen = set()
     for stage in ("fit", *STAGES):
@@ -109,7 +131,11 @@ def plan(cfg):
                 dependencies=deps,
                 state="PLANNED",
                 done=0,
-                total=len(ids) * len(group.get("seeds", [0])),
+                total=len(ids) * (
+                    len(offsets) * fit["epochs"]
+                    if stage == "fit" and "offsets" in fit
+                    else len(group.get("seeds", [0]))
+                ),
                 output=key,
                 expected="selector.safetensors and losses"
                 if stage == "fit"
@@ -137,7 +163,8 @@ def inputs(cfg):
         for identity in cfg[stage]["ids"]:
             path = root / "annotation" / split / (identity + ".json")
             anno = json.loads(path.read_text())
-            if len(anno["videos"]) != 3 or int(anno["video_length"]) < 1 + 4 * (
+            start = max(cfg[stage].get("offsets", [0]))
+            if len(anno["videos"]) != 3 or int(anno["video_length"]) < start + 1 + 4 * (
                 cfg[stage]["boundaries"] + 1 if stage == "fit" else cfg[stage]["steps"]
             ):
                 raise ValueError(f"invalid episode {identity}")
@@ -153,6 +180,8 @@ def inputs(cfg):
                     raise ValueError("invalid video path")
                 paths.append(video)
     hashes = {str(p): digest(p) for p in paths}
+    if "input_id" in cfg and source_id(hashes) != cfg["input_id"]:
+        raise ValueError("selected annotations, video or statistics changed")
     for name, expected in cfg["weights"].items():
         if digest(Path(name)) != expected:
             raise ValueError(f"weight mismatch: {name}")
@@ -227,6 +256,9 @@ def reuse(state, out, previous, expected):
         raise ValueError("incompatible prior run")
     for key, job in state["jobs"].items():
         prior = old["jobs"][key]
+        if key == "fit-phhs" and prior["state"] != "COMPLETED":
+            # The pinned status binds the source, inputs and completed teacher windows.
+            job["teacher_hashes"] = prior.get("teacher_hashes", {})
         if prior["state"] != "COMPLETED" or not prior["validated"]:
             continue
         root = previous / key
@@ -256,10 +288,10 @@ def reuse(state, out, previous, expected):
         job.update(prior, reused_from=old["batch"])
 
 
-def run(state, out, expected_source, resume):
+def run(state, out, expected_source, resume, spec=SPEC):
     cfg = state["config"]
     run_info = json.loads((out.parent / "run.json").read_text())
-    hashes = {name: run_info["remote_sources"][name] for name in sources()}
+    hashes = {name: run_info["remote_sources"][name] for name in sources(spec)}
     if source_id(hashes) != expected_source or any(
         digest(Path(k)) != v for k, v in hashes.items()
     ):
@@ -331,6 +363,7 @@ def run(state, out, expected_source, resume):
             },
         )
         selectors = {}
+        prefix_cache = {} if cfg.get("cache_prefix") else None
         from models.memory.history_selection import METHODS
 
         for key, job in state["jobs"].items():
@@ -381,7 +414,22 @@ def run(state, out, expected_source, resume):
                     raise RuntimeError("time or disk budget exhausted")
 
             if job["stage"] == "fit":
-                net, losses = fit(model, method, group, progress)
+                options = {}
+                if method == "phhs" and group.get("cache_teacher"):
+                    teacher_dir = dest / "teacher"
+                    teacher_dir.mkdir()
+                    pinned = job.setdefault("teacher_hashes", {})
+                    for name, sha in pinned.items():
+                        if not name.endswith(".json") or not name[:-5].isdecimal():
+                            raise ValueError("invalid teacher cache filename")
+                        src = out.parent.parent / cfg["batch"] / "artifacts" / key / "teacher" / name
+                        if (src.resolve() != src.absolute() or src.stat().st_size > 65536
+                                or digest(src) != sha):
+                            raise ValueError("unverified prior teacher window")
+                        shutil.copyfile(src, teacher_dir / name)
+                    job["reused_windows"] = len(pinned)
+                    options.update(cache_dir=teacher_dir, cache_hashes=pinned)
+                net, losses = fit(model, method, group, progress, **options)
                 write(dest / "losses.json", losses)
                 path = dest / "selector.safetensors"
                 save_file(net.state_dict(), str(path))
@@ -401,7 +449,11 @@ def run(state, out, expected_source, resume):
                             group["steps"],
                             seed,
                             folder,
+                            prefix_cache=prefix_cache if job["stage"] == "full" else None,
                         )
+                        if prefix_cache is not None and job["stage"] == "full":
+                            hits = sum(h["prefix_cache_hit"] for h in data["history"])
+                            job["prefix_hits"] = job.get("prefix_hits", 0) + hits
                         data.update(
                             elapsed_s=time.monotonic() - started,
                             seed=seed,
@@ -440,10 +492,13 @@ if __name__ == "__main__":
     parser.add_argument("--source-id")
     parser.add_argument("--sources", action="store_true")
     parser.add_argument("--resume-status-sha256")
+    parser.add_argument("--phhs-followup", action="store_true",
+                        help="Use the pinned multi-window PHHS experiment")
     args = parser.parse_args()
-    state = plan(json.loads(SPEC.read_text()))
+    spec = PHHS_SPEC if args.phhs_followup else SPEC
+    state = plan(json.loads(spec.read_text()))
     if args.sources:
-        print(*sources(), sep="\n")
+        print(*sources(spec), sep="\n")
     elif args.execute:
         if not args.source_id:
             parser.error("need approved --source-id")
@@ -452,6 +507,7 @@ if __name__ == "__main__":
             Path(os.environ["BTP_OUTPUT_DIR"]),
             args.source_id,
             args.resume_status_sha256,
+            spec,
         )
     else:
         print(json.dumps(state, indent=2))

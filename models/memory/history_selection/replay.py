@@ -62,6 +62,11 @@ def choose(method: str, ctx: History, seed: int, selector=None, predictor=None):
         return [0, 0] + [max(0, n + 1 - offset) for offset in (8, 6, 4, 2)], {}
     if method == "recent":
         order = list(range(max(0, n - BUDGET), n))
+    elif method == "spaced":
+        # Span the available transitions, including the current endpoint.
+        order = list(range(n)) if n <= BUDGET else [
+            round(k * (n - 1) / (BUDGET - 1)) for k in range(BUDGET)
+        ]
     elif method == "random":
         order = random.Random(seed).sample(range(n), min(n, BUDGET))
     else:
