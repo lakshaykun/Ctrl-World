@@ -1,6 +1,6 @@
 # Experiment 03 — Does an initial view prevent drift?
 
-**Prepared for `anchors-20261225a`.** No results yet. This manual history batch follows [Experiment 02](02_phhs_followup.md), where PHHS had 2.11% higher late-frame MSE than fixed history. Fixed history kept two copies of the initial observation and never repeated the latest generated endpoint. Both details could matter when predicted images accumulate errors.
+**Running at startup check · `anchors-20261225a`.** No completed result yet. This manual history batch follows [Experiment 02](02_phhs_followup.md), where PHHS had 2.11% higher late-frame MSE than fixed history. Fixed history kept two copies of the initial observation and never repeated the latest generated endpoint. Both details could matter when predicted images accumulate errors.
 
 ## Comparison fixed before launch
 
@@ -35,7 +35,11 @@ Secondary contrasts are repeat minus past, PHHS minus spaced within each conditi
 
 ## Run record
 
-Scoped checksum review `73368adfca39c3b27c1e` covered 44 sources with one new configuration and three updates. Local tests passed with one CUDA-only skip.
+Submitted once on December 24, 2026 at 21:01:38 UTC (December 25 at 02:31 IST). The monitor confirmed detached tmux and PID 23628. The worker verified 469 inputs against digest `1aba021ef2f56835d68dd1623ba2ef56b58e71ac9df233d64179aec9f139ac4c` and began baseline smoke replay. The log showed active diffusion at the 208-second check. Recorded HEAD `f55b3db97c67e85f78de4254938fad869953f01c`, command, output location, GPU thresholds and all 44 scoped source hashes matched the approved run. GPU 0 showed 47,903 MiB free and 0% utilization at admission. Runtime packages recorded Python 3.11.0, torch 2.7.1+cu128, diffusers 0.34.0 and transformers 4.57.6.
+
+Review `73368adfca39c3b27c1e` was superseded after committing the new configuration changed its classification to a missing remote file. The user separately approved the revised review `6f366f9eb231ae78e8ca`, creation of that missing file and the GPU run below. The repeat preview matched. Verification `d6c8762b21918909f476` found zero differences. Local tests passed (104 passed, one CUDA-only skip), along with shell syntax checks.
+
+The launch line is a historical record. Use the last command for live status.
 
 ```bash
 python3 -m scripts.experiments.history_batch --anchor-study
