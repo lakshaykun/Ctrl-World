@@ -34,3 +34,7 @@ P0 fixed history versus SRHS, ATDR, CMSL, PHHS, unified; AHSL separately for ada
 ## Experiment 02
 
 The [PHHS follow-up](02_phhs_followup.md) adds a six-slot evenly spaced control, separate recording groups and shuffled multi-window fitting. Its explicit flag selects a separate pinned specification. The eight-episode fit and smoke settings above describe Experiment 01.
+
+## Experiment 03
+
+The [anchor study](03_history_anchors.md) compares explicit initial-frame slots and current-endpoint repetition under matched PHHS and evenly spaced selection. It uses the same training examples and verified teacher losses as Experiment 02, with separate evaluation groups and independent rollouts.
