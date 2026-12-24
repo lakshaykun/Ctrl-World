@@ -1,0 +1,72 @@
+{
+  "batch": "anchors-20261225a",
+  "parent_spec_sha256": "c2b226c287d69ca76834a1da54d3f9a8c5abd0cacb8ca35c7fa180ca0c13df5e",
+  "teacher_status_sha256": "01e35d8df9587f654f6a425d9c45c1e2daf16a39dd8e8aa6a45a20a27a143733",
+  "input_id": "1aba021ef2f56835d68dd1623ba2ef56b58e71ac9df233d64179aec9f139ac4c",
+  "split_seed": 20261225,
+  "group_hashes": {
+    "14099": "07ddfe76f8b2f66d492e2c9d62be83089000d0bb49a70a2d39cbdc9e18ec1e6e",
+    "59299": "848e34bdb2b6bb61a9fb9a557d6533d14a902cd60a06d325d0168e6176737f27",
+    "6299": "67d9f1636ba1eabc9ed5b1243363ae94b783b8da20e7492470842b79011a43ed",
+    "56299": "0540865d2469c8cab5554b3cc3f96b0de91ca54bee11794e51854c788b9f2d6b",
+    "28499": "64b42f1cacab29c537a3a975e2e25ef9be9283b7358e299ac5f92e551932a83a",
+    "78799": "3c247aa848238fcbfe453913a9a41737c752a0df3d2da7eda560354bf2b395e6",
+    "79199": "0540865d2469c8cab5554b3cc3f96b0de91ca54bee11794e51854c788b9f2d6b",
+    "1399": "5075f0230f31cce2e2b57acac9dfec8d2289d1e36a68fd7787b74f58d111bdbe",
+    "55199": "c479410aafc9ec5585b98641eb58301fd9f5972626799284d7611f99d691cd94",
+    "20099": "67d9f1636ba1eabc9ed5b1243363ae94b783b8da20e7492470842b79011a43ed",
+    "10099": "7aa922b126f9f34a26d633f273bdc971c282e741aacad9fac809ca8035a5ab98",
+    "41299": "5075f0230f31cce2e2b57acac9dfec8d2289d1e36a68fd7787b74f58d111bdbe",
+    "61999": "cdc9308f94bc6404d03a973849107d8382c8b9cfae5c90619bb5cb7935868056",
+    "18199": "0540865d2469c8cab5554b3cc3f96b0de91ca54bee11794e51854c788b9f2d6b",
+    "20799": "07ddfe76f8b2f66d492e2c9d62be83089000d0bb49a70a2d39cbdc9e18ec1e6e"
+  },
+  "full_groups": 10,
+  "full": {
+    "ids": [
+      "14099",
+      "59299",
+      "6299",
+      "56299",
+      "28499",
+      "78799",
+      "79199",
+      "1399",
+      "55199",
+      "20099",
+      "10099",
+      "41299",
+      "61999",
+      "18199",
+      "20799"
+    ],
+    "steps": 12,
+    "seeds": [
+      17,
+      29,
+      43
+    ]
+  },
+  "methods": {
+    "baseline": 0,
+    "spaced_0_past": 0,
+    "spaced_0_repeat": 0,
+    "spaced_2_past": 0,
+    "spaced_2_repeat": 0,
+    "phhs_0_past": 0,
+    "phhs_0_repeat": 0,
+    "phhs_2_past": 0,
+    "phhs_2_repeat": 0
+  },
+  "cache_prefix": false,
+  "max_hours": 18,
+  "smoke": {
+    "ids": [
+      "7099"
+    ],
+    "seeds": [
+      17
+    ],
+    "steps": 9
+  }
+}

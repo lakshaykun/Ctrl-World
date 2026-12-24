@@ -33,6 +33,55 @@ class Batch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "recording group"):
             plan(cfg)
 
+    def test_anchor_plan(self):
+        from scripts.experiments.history_batch import (
+            ANCHOR_SPEC, PHHS_SPEC, configuration, sources,
+        )
+
+        cfg = configuration(ANCHOR_SPEC)
+        self.assertIn(str(PHHS_SPEC), sources(ANCHOR_SPEC))
+        self.assertEqual(len(cfg["full"]["ids"]), 15)
+        self.assertEqual(cfg["full_groups"], 10)
+        self.assertGreaterEqual(cfg["smoke"]["steps"], 9)
+        jobs = plan(cfg)["jobs"]
+        self.assertEqual(len(jobs), 28)
+        self.assertEqual(sum(j["total"] for j in jobs.values()), 2823)
+        self.assertEqual(jobs["smoke-phhs_2_past"]["dependencies"],
+                         ["smoke-baseline", "fit-phhs"])
+        self.assertEqual(jobs["smoke-spaced_2_repeat"]["dependencies"], ["smoke-baseline"])
+        self.assertEqual(jobs["full-phhs_0_repeat"]["dependencies"],
+                         ["pilot-phhs_0_repeat", "full-baseline"])
+        groups = cfg["group_hashes"]
+        groups[cfg["full"]["ids"][0]] = groups[cfg["smoke"]["ids"][0]]
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            plan(cfg)
+
+    def test_anchor_teacher_provenance(self):
+        import tempfile
+        from pathlib import Path
+        from scripts.experiments.history_batch import (
+            ANCHOR_SPEC, configuration, digest, source_id, verified_teacher_hashes, write,
+        )
+
+        cfg = configuration(ANCHOR_SPEC)
+        hashes = {f"{i}.json": "0" * 64 for i in range(200)}
+        prior = {"root/train/0": "abc", "root/val/1": "def"}
+        job = dict(state="COMPLETED", validated=True, teacher_hashes=hashes)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "artifacts"
+            root.mkdir()
+            (root.parent / "exit-code").write_text("0")
+            write(root / "inputs.json", prior)
+            write(root / "status.json", dict(state="COMPLETED", input_id=source_id(prior),
+                  jobs={"fit-phhs": job}, config=cfg))
+            cfg["teacher_status_sha256"] = digest(root / "status.json")
+            self.assertEqual(verified_teacher_hashes(root, cfg, {"root/train/0": "abc"}), hashes)
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                verified_teacher_hashes(root, cfg, {})
+            (root / "status.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                verified_teacher_hashes(root, cfg, prior)
+
     def test_dependencies(self):
         cfg = json.loads(SPEC.read_text())
         for failure in ("smoke-baseline", "smoke-srhs", None):
@@ -152,6 +201,32 @@ class HistoryTests(unittest.TestCase):
             (Path(tmp) / "0.json").write_text("{}")
             with self.assertRaisesRegex(ValueError, "hash mismatch"):
                 fit(*args, cache_dir=Path(tmp), cache_hashes=hashes)
+
+    def test_anchor_constraints(self):
+        from models.memory.history_selection import PHHS
+        from models.memory.history_selection.replay import choose_matched, context, pack
+        from scripts.experiments.history_batch import ANCHOR_ARMS
+
+        selector = PHHS(48, 7, 7).eval()
+        for n in range(10):
+            records = self.records[:n+1]
+            poses = torch.full((5, 7), float(n))
+            ctx = context(records, poses)
+            for rule, options in ANCHOR_ARMS.values():
+                indices, info = choose_matched(rule, ctx, 17, selector, **options)
+                reserve = options["anchors"]
+                repeat = int(options["repeat_current"] and n > 0)
+                used = min(max(n-1, 0), 6-reserve-repeat) + repeat
+                self.assertEqual(len(indices), 6)
+                self.assertEqual(indices.count(0), 6-used)
+                self.assertEqual(info["warmup_slots"], 6-used-reserve)
+                self.assertEqual(len(set(indices) - {0}), used)
+                if n:
+                    self.assertEqual(indices.count(n), repeat)
+                self.assertTrue(all(0 <= i <= n for i in indices))
+                _, conditions = pack(records, indices, poses)
+                self.assertEqual(conditions[:6, 0].tolist(), indices)
+                self.assertTrue(all(max(row["ids"]) < n-1 for row in info.get("trace", [])))
 
     def test_alignment(self):
         from models.memory.history_selection.replay import choose, pack, slots, context

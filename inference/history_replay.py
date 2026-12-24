@@ -9,6 +9,7 @@ import torch
 from models.memory.history_selection.replay import (
     Boundary,
     choose,
+    choose_matched,
     context,
     pack,
     slots,
@@ -98,7 +99,8 @@ def tensor_digest(*values: torch.Tensor) -> str:
 
 
 @torch.no_grad()
-def replay(model, method, selector, identity, steps, seed, out: Path, *, prefix_cache=None):
+def replay(model, method, selector, identity, steps, seed, out: Path, *,
+           prefix_cache=None, matched=None):
     from eval.scripts.history_metrics import evaluate
 
     poses, views, text = episode(model, "val", identity, steps, seed)
@@ -110,13 +112,18 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *, prefix_
         torch.cuda.synchronize()
         start = time.monotonic()
         ctx = context(records, plan)
-        indices, detail = choose(
-            method,
-            ctx,
-            seed * 1000 + step,
-            selector,
-            predictor(model, records, plan, text) if method == "ahsl" else None,
-        )
+        if matched is not None:
+            indices, detail = choose_matched(
+                method, ctx, seed * 1000 + step, selector, **matched
+            )
+        else:
+            indices, detail = choose(
+                method,
+                ctx,
+                seed * 1000 + step,
+                selector,
+                predictor(model, records, plan, text) if method == "ahsl" else None,
+            )
         history, cond = pack(records, indices, plan)
         torch.cuda.synchronize()
         selected = time.monotonic()
@@ -151,7 +158,7 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *, prefix_
                 ages=[t - x for x in times],
                 unique=len(set(times)),
                 sources=["initial" if i == 0 else "generated" for i in indices],
-                padding=0 if method == "baseline" else 6 - len(detail["order"]),
+                padding=0 if method == "baseline" else detail.get("warmup_slots", 6 - len(detail["order"])),
                 diffusion_seed=seed * 1000 + step,
                 initial_slots=indices.count(0),
                 pose_l2=[float(torch.dist(records[i].pose, plan[0])) for i in indices],

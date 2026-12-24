@@ -12,6 +12,13 @@ import traceback
 
 SPEC = Path("configs/experiments/history_selection.json")
 PHHS_SPEC = Path("configs/experiments/phhs_followup.json")
+ANCHOR_SPEC = Path("configs/experiments/history_anchors.json")
+ANCHOR_ARMS = {
+    f"{rule}_{anchors}_{endpoint}": (rule, dict(anchors=anchors, repeat_current=endpoint == "repeat"))
+    for rule in ("spaced", "phhs")
+    for anchors in (0, 2)
+    for endpoint in ("past", "repeat")
+}
 CONTROLS = {"baseline", "recent", "random", "spaced"}
 STAGES = ("smoke", "pilot", "full")
 
@@ -26,6 +33,8 @@ def digest(path):
 
 def sources(spec=SPEC):
     names = [str(spec), "scripts/__init__.py", "scripts/experiments/history_batch.py"]
+    if spec == ANCHOR_SPEC:
+        names.append(str(PHHS_SPEC))
     for package, modules in {
         "configs": "world_model",
         "models": "ctrl_world utils pipeline_ctrl_world pipeline_stable_video_diffusion unet_spatio_temporal_condition",
@@ -52,10 +61,32 @@ def write(path, data):
     tmp.replace(path)
 
 
+def configuration(spec: Path) -> dict:
+    cfg = json.loads(spec.read_text())
+    if spec != ANCHOR_SPEC:
+        return cfg
+    # Keep the fit, smoke, pilot and model settings identical to Experiment 02.
+    parent = json.loads(PHHS_SPEC.read_text())
+    if digest(PHHS_SPEC) != cfg["parent_spec_sha256"]:
+        raise ValueError("PHHS parent specification changed")
+    fresh = cfg["group_hashes"]
+    if set(fresh.values()) & set(parent["group_hashes"].values()):
+        raise ValueError("held-out group was already used in Experiment 02")
+    if set(fresh) != set(cfg["full"]["ids"]):
+        raise ValueError("missing fresh episode group")
+    prior = {i: g for i, g in parent["group_hashes"].items()
+             if i not in parent["full"]["ids"]}
+    return {**parent, **cfg, "group_hashes": {**prior, **fresh}}
+
+
 def plan(cfg):
     if cfg["dataset"] != "dataset_example/droid":
         raise ValueError("only the registered DROID replay is supported")
-    if (
+    study = "parent_spec_sha256" in cfg
+    if study:
+        if set(cfg["methods"]) != {"baseline", *ANCHOR_ARMS} or cfg["cache_prefix"]:
+            raise ValueError("require baseline and eight uncached anchor conditions")
+    elif (
         not cfg["methods"].keys()
         <= CONTROLS | {"srhs", "atdr", "phhs", "cmsl", "unified", "ahsl"}
         or "baseline" not in cfg["methods"]
@@ -90,6 +121,12 @@ def plan(cfg):
             raise ValueError("incomplete recording group manifest")
         counts = Counter(groups[i] for i in fit["ids"])
         held = [groups[i] for stage in STAGES for i in cfg[stage]["ids"]]
+        if study:
+            checks = [groups[i] for stage in ("smoke", "pilot") for i in cfg[stage]["ids"]]
+            cohort = {groups[i] for i in cfg["full"]["ids"]}
+            if set(checks) & cohort or len(cohort) != cfg["full_groups"]:
+                raise ValueError("unexpected or overlapping evaluation groups")
+            held = checks + sorted(cohort)
         if (len(set(held)) != len(held) or set(held).intersection(counts)
                 or max(counts.values(), default=0) > cfg["train_group_cap"]):
             raise ValueError("overlapping or overrepresented recording group")
@@ -109,7 +146,9 @@ def plan(cfg):
         ):
             raise ValueError("invalid or overlapping episodes")
         seen.update(ids)
-        for method, priority in cfg["methods"].items():
+        methods = {"phhs": 0} if study and stage == "fit" else cfg["methods"]
+        for method, priority in methods.items():
+            rule, _ = ANCHOR_ARMS.get(method, (method, None))
             if stage == "fit" and method in CONTROLS:
                 continue
             deps = []
@@ -117,8 +156,8 @@ def plan(cfg):
                 deps = ["smoke-baseline"]
             elif stage == "smoke" and method != "baseline":
                 deps = ["smoke-baseline"]
-                if method not in CONTROLS:
-                    deps.append("fit-" + method)
+                if rule not in CONTROLS:
+                    deps.append("fit-" + rule)
             elif stage != "smoke":
                 deps = [STAGES[STAGES.index(stage) - 1] + "-" + method]
                 if method != "baseline":
@@ -186,6 +225,30 @@ def inputs(cfg):
         if digest(Path(name)) != expected:
             raise ValueError(f"weight mismatch: {name}")
     return hashes
+
+
+def verified_teacher_hashes(previous: Path, cfg: dict, inputs_now: dict) -> dict:
+    """Accept only the pinned, completed training run and identical fit inputs."""
+    status = previous / "status.json"
+    raw = status.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != cfg["teacher_status_sha256"]:
+        raise ValueError("teacher status digest mismatch")
+    old = json.loads(raw)
+    parent = old["config"]
+    job = old["jobs"]["fit-phhs"]
+    if (old["state"] != "COMPLETED" or job["state"] != "COMPLETED"
+            or not job["validated"] or (previous.parent / "exit-code").read_text().strip() != "0"
+            or any(parent[k] != cfg[k] for k in ("dataset", "fit", "weights"))):
+        raise ValueError("incompatible PHHS teacher run")
+    prior_inputs = json.loads((previous / "inputs.json").read_text())
+    if source_id(prior_inputs) != old["input_id"] or any(
+        inputs_now.get(k) != v for k, v in prior_inputs.items() if "/val/" not in k
+    ):
+        raise ValueError("teacher training inputs changed")
+    windows = len(cfg["fit"]["ids"]) * len(cfg["fit"]["offsets"])
+    if set(job["teacher_hashes"]) != {f"{i}.json" for i in range(windows)}:
+        raise ValueError("incomplete teacher cache")
+    return job["teacher_hashes"]
 
 
 def feasible(pilot, job, seconds, free, cfg):
@@ -418,11 +481,17 @@ def run(state, out, expected_source, resume, spec=SPEC):
                 if method == "phhs" and group.get("cache_teacher"):
                     teacher_dir = dest / "teacher"
                     teacher_dir.mkdir()
+                    prior_batch = cfg["batch"]
+                    if spec == ANCHOR_SPEC:
+                        prior_batch = json.loads(PHHS_SPEC.read_text())["batch"]
+                        previous = out.parent.parent / prior_batch / "artifacts"
+                        job["teacher_hashes"] = verified_teacher_hashes(previous, cfg, hashes)
+                        job["teacher_batch"] = prior_batch
                     pinned = job.setdefault("teacher_hashes", {})
                     for name, sha in pinned.items():
                         if not name.endswith(".json") or not name[:-5].isdecimal():
                             raise ValueError("invalid teacher cache filename")
-                        src = out.parent.parent / cfg["batch"] / "artifacts" / key / "teacher" / name
+                        src = out.parent.parent / prior_batch / "artifacts" / key / "teacher" / name
                         if (src.resolve() != src.absolute() or src.stat().st_size > 65536
                                 or digest(src) != sha):
                             raise ValueError("unverified prior teacher window")
@@ -441,14 +510,16 @@ def run(state, out, expected_source, resume, spec=SPEC):
                         folder = dest / f"{identity}-{seed}"
                         folder.mkdir()
                         started = time.monotonic()
+                        rule, matched = ANCHOR_ARMS.get(method, (method, None))
                         data = replay(
                             model,
-                            method,
-                            selectors.get(method),
+                            rule,
+                            selectors.get(rule),
                             identity,
                             group["steps"],
                             seed,
                             folder,
+                            matched=matched,
                             prefix_cache=prefix_cache if job["stage"] == "full" else None,
                         )
                         if prefix_cache is not None and job["stage"] == "full":
@@ -492,11 +563,16 @@ if __name__ == "__main__":
     parser.add_argument("--source-id")
     parser.add_argument("--sources", action="store_true")
     parser.add_argument("--resume-status-sha256")
-    parser.add_argument("--phhs-followup", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--anchor-study", action="store_true",
+                      help="Compare matched initial and current history slots")
+    mode.add_argument("--phhs-followup", action="store_true",
                         help="Use the pinned multi-window PHHS experiment")
     args = parser.parse_args()
     spec = PHHS_SPEC if args.phhs_followup else SPEC
-    state = plan(json.loads(spec.read_text()))
+    if args.anchor_study:
+        spec = ANCHOR_SPEC
+    state = plan(configuration(spec))
     if args.sources:
         print(*sources(spec), sep="\n")
     elif args.execute:

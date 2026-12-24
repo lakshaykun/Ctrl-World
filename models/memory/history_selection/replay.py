@@ -2,7 +2,7 @@
 
 import random
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import torch
 from torch import Tensor
 from models.memory.history_selection.common import History
@@ -56,7 +56,10 @@ def slots(rows: list[int], n: int) -> list[int]:
     return [0] * (BUDGET - len(rows)) + [i + 1 for i in rows]
 
 
-def choose(method: str, ctx: History, seed: int, selector=None, predictor=None):
+def choose(method: str, ctx: History, seed: int, selector=None, predictor=None,
+           *, budget: int = BUDGET):
+    if budget != BUDGET and (method not in {"spaced", "phhs"} or not 2 <= budget <= BUDGET):
+        raise ValueError("only spaced and PHHS support reduced budgets")
     n = ctx.n
     if method == "baseline":
         return [0, 0] + [max(0, n + 1 - offset) for offset in (8, 6, 4, 2)], {}
@@ -64,8 +67,8 @@ def choose(method: str, ctx: History, seed: int, selector=None, predictor=None):
         order = list(range(max(0, n - BUDGET), n))
     elif method == "spaced":
         # Span the available transitions, including the current endpoint.
-        order = list(range(n)) if n <= BUDGET else [
-            round(k * (n - 1) / (BUDGET - 1)) for k in range(BUDGET)
+        order = list(range(n)) if n <= budget else [
+            round(k * (n - 1) / (budget - 1)) for k in range(budget)
         ]
     elif method == "random":
         order = random.Random(seed).sample(range(n), min(n, BUDGET))
@@ -90,7 +93,7 @@ def choose(method: str, ctx: History, seed: int, selector=None, predictor=None):
             if isinstance(m, torch.nn.Linear)
         ]
         try:
-            selected = selector.select(ctx, BUDGET, predictor=predictor, trace=trace)
+            selected = selector.select(ctx, budget, predictor=predictor, trace=trace)
         finally:
             for hook in hooks:
                 hook.remove()
@@ -105,6 +108,30 @@ def choose(method: str, ctx: History, seed: int, selector=None, predictor=None):
             else selected.state_validity.tolist(),
         )
     return slots(sorted(order), n), dict(order=order)
+
+
+def choose_matched(method: str, ctx: History, seed: int, selector,
+                   anchors: int, repeat_current: bool):
+    """Reserve initial/current slots, then rank only strictly past endpoints."""
+    if method not in {"phhs", "spaced"} or anchors not in (0, 2):
+        raise ValueError("unsupported matched history condition")
+    # Retain the current query and plan even when its endpoint is ineligible.
+    past = replace(ctx, **{
+        name: getattr(ctx, name)[:-1]
+        for name in ("z", "z_next", "a", "p", "p_next", "start", "end")
+    })
+    repeat = int(repeat_current and ctx.n > 0)
+    budget = BUDGET - anchors - repeat
+    _, detail = choose(method, past, seed, selector, budget=budget)
+    order = detail["order"]
+    if len(order) != min(past.n, budget) or any(i >= past.n for i in order):
+        raise ValueError("invalid matched selection")
+    if repeat:
+        order.append(ctx.n - 1)
+    indices = slots(sorted(order), ctx.n)
+    detail.update(anchors=anchors, repeat_current=repeat_current,
+                  warmup_slots=indices.count(0) - anchors)
+    return indices, detail
 
 
 def pack(records: list[Boundary], indices: list[int], plan: Tensor):
