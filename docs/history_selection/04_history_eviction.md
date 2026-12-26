@@ -1,6 +1,6 @@
 # Experiment 04 — Which generated views should survive?
 
-**Planned, exploratory.** The [specification](../../configs/experiments/history_eviction.json) reuses the [Experiment 03 cohort](03_history_anchors.md) after seeing its results. No fresh-group claim. Use 15 validation episodes in ten recording groups, seeds 17, 29 and 43, 12 interactions each. The inherited input digest is `1aba021ef2f56835d68dd1623ba2ef56b58e71ac9df233d64179aec9f139ac4c`. The same 469 files and five pinned model weights are checked at execution. No fitting or teacher import.
+**Launched, exploratory · `eviction-20261226a`.** The [specification](../../configs/experiments/history_eviction.json) reuses the [Experiment 03 cohort](03_history_anchors.md) after seeing its results. No fresh-group claim. Use 15 validation episodes in ten recording groups, seeds 17, 29 and 43, 12 interactions each. The inherited input digest is `1aba021ef2f56835d68dd1623ba2ef56b58e71ac9df233d64179aec9f139ac4c`. The same 469 files and five pinned model weights are checked at execution. No fitting or teacher import.
 
 ## Design
 
@@ -16,9 +16,9 @@ Before smoke generation, compare all three writes on the first 37 frames of five
 
 Primary outcome is visual minus FIFO MSE on novel frames 33–48, averaging cameras and seeds within episode and weighting episodes equally. Report episode wins, group counts, leave-one-group-out means and a 95% paired percentile interval (10,000 recording-group resamples with replacement, NumPy default_rng seed 20261226, keeping all episodes per sampled group). Require complete pairs. Support the hypothesis only if the upper bound is below zero and mean late bank diversity rises. Measure diversity by averaging LPIPS over 15 unordered pairs per camera per read at steps 8–11. Report wrist separately, plus all-frame MSE, PSNR, SSIM, LPIPS, ages, span, evictions, latency and memory. Check stale artifacts in large losses. Recorded-pose replay cannot establish task success.
 
-## Manual run plan
+## Manual run record
 
-CPU preflight `eviction-inputs-20261226a` matched 469 hashes and found the output path unused. Estimate four hours and about 7 GiB of artifacts. Allow eight hours at unit boundaries, two PyTorch threads, one BF16 GPU, 22,000 MiB reserved guard and 20 GiB disk reserve. The runner supplies the output directory. Execute only after source and GPU approvals.
+CPU preflight `eviction-inputs-20261226a` matched 469 hashes and found the output path unused. Estimate four hours and about 7 GiB of artifacts. Allow eight hours at unit boundaries, two PyTorch threads, one BF16 GPU, 22,000 MiB reserved guard and 20 GiB disk reserve. The runner supplies the output directory. The launch command below is a historical record. Use the last command for status.
 
 ```bash
 python3 -m scripts.experiments.history_batch --eviction-study
@@ -27,3 +27,9 @@ scripts/check_history.sh --batch eviction-20261226a --details
 ```
 
 Reconcile run.json, source hashes, effective settings, input hashes, terminal status, exit code and artifact catalogs before interpreting results.
+
+The operator approved preview `d0b0ac428d61626a1611`, separately approved creation of the missing eviction specification, and authorized the GPU command and limits above. The identical repeat preview was applied. Verification `1bb5bc486f5de95c0a13` found zero differences. Local checks passed (107 tests passed, one CUDA skip, shell syntax clean).
+
+Submitted once on 2026-12-26 at 08:48:37 UTC (14:18:37 IST). Admission reported 48,317 MiB free and 0% utilization on GPU 0. The downloaded run.json matched commit `b3b83156c062b3da5ed4cad4af7cde3db6c8d986`, all 45 scoped hashes, command, GPU limits and output under `logs/lakshay-btp/eviction-20261226a/artifacts/`. Runtime versions include torch 2.7.1+cu128, diffusers 0.34.0 and transformers 4.57.6. The monitor observed PID 37790 in detached tmux.
+
+At 210 seconds the worker had matched the effective configuration and input digest, completed the five automated training-prefix checks and begun baseline smoke diffusion. No terminal result was available at that check.
