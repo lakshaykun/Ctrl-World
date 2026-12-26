@@ -1,6 +1,63 @@
 # Experiment 04 — Which generated views should survive?
 
-**Full evaluation started · corrected run `eviction-20261226b`.** The [specification](../../configs/experiments/history_eviction.json) reuses the [Experiment 03 cohort](03_history_anchors.md) after seeing its results. No fresh-group claim. Use 15 validation episodes in ten recording groups, seeds 17, 29 and 43, 12 interactions each. The inherited input digest is `1aba021ef2f56835d68dd1623ba2ef56b58e71ac9df233d64179aec9f139ac4c`. The same 469 files and five pinned model weights are checked at execution. No fitting or teacher import.
+**Completed · exit 0 · corrected run `eviction-20261226b`.** The [specification](../../configs/experiments/history_eviction.json) reuses the [Experiment 03 cohort](03_history_anchors.md) after seeing its results. No fresh-group claim. Use 15 validation episodes in ten recording groups, seeds 17, 29 and 43, 12 interactions each. The inherited input digest is `1aba021ef2f56835d68dd1623ba2ef56b58e71ac9df233d64179aec9f139ac4c`. The same 469 files and five pinned model weights are checked at execution. No fitting or teacher import.
+
+## Results
+
+**Visual eviction met the prespecified H4 rule on this reused cohort.** Compared with FIFO it lowered late MSE by 7.93 (0.90%, paired 95% interval −17.73 to −0.51) and increased mean pairwise LPIPS within the bank by 0.0358 (16.5%, interval +0.0225 to +0.0534). Keep fixed history as the practical reference. Visual had 9.62 higher late MSE than fixed (−2.89 to +23.19).
+
+| Policy | MSE 33–48 ↓ | MSE 1–48 ↓ | PSNR ↑ | SSIM ↑ | Prediction LPIPS ↓ | Bank LPIPS ↑ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 865.96 | 632.07 | 20.226 | 0.7519 | 0.1673 | — |
+| FIFO | 883.51 | 638.76 | 20.114 | 0.7476 | 0.1690 | 0.2166 |
+| Visual | 875.58 | 636.12 | 20.170 | 0.7497 | 0.1675 | 0.2524 |
+
+Except for full MSE, scores cover frames 33–48 or the four corresponding memory reads. All 15 episodes gained diversity. Only 7 improved late MSE, with a median change of +0.36. Six of ten group means improved. The largest gains were episodes 59299 (−44.81) and 20099 (−37.55). Leaving out each group in turn gave −10.54 to −5.29. Seed-specific differences were −9.95, −3.60 and −10.23 for 17, 29 and 43. The interval narrowly excludes zero, and the effect varies across episodes.
+
+| Camera | FIFO MSE | Visual MSE | Difference (95% interval) |
+| --- | ---: | ---: | ---: |
+| Exterior 1 | 710.91 | 706.11 | −4.80 (−13.86 to +4.26) |
+| Exterior 2 | 482.81 | 481.77 | −1.04 (−7.10 to +4.58) |
+| Wrist | 1456.81 | 1438.87 | −17.94 (−40.36 to −0.93) |
+
+The wrist accounted for most of the mean reduction. Camera comparisons are secondary. This study weights episodes equally. Experiment 03 weighted groups equally, explaining the different fixed-history summary on the same cohort.
+
+### What changed in memory
+
+At the first overflow, visual and FIFO saw identical histories and evicted different timestamps in 31 of 45 pairs. Visual retained frame 4 through the last read in 21 pairs. Average slot age rose from 14.00 to 18.75 frames and timestamp span rose from 20.00 to 27.53. On identical training streams the policies evicted different timestamps in 14 of 15 overflow decisions and mean bank LPIPS rose from 0.2311 to 0.2620.
+
+Both bounded arms used 138,408 logical bytes for six slots plus 23,068 each for initial and current, totaling 184,544. All three full jobs peaked at 8,076 MiB reserved. FIFO and visual averaged 0.46 and 0.91 ms per write and 100.05 and 100.14 seconds per rollout including evaluation. Fixed averaged 97.93 seconds.
+
+I inspected frames 4 and 48 for the two largest single-seed losses. In 28499 at seed 29 (+46.3), exterior 1 shows the purple cup on its side in both predictions at frame 48, while the reference shows it upright. In 61999 at seed 17 (+27.7), visual retained frames 4–20 plus 40 for the last read. In exterior 2 both methods still show the gripper approaching the orange object. Neither example establishes that stale memories caused the loss.
+
+**Next comparison.** Test whether the benefit survives with two fixed initial slots and four generated slots. Compare visual with FIFO within that capacity. Retaining old views changes age as well as content, so this result alone cannot identify which helped. No follow-up run has been launched.
+
+### Evidence and reproduction
+
+The corrected process ended after 14,178 seconds with 141/141 units complete. Terminal status SHA-256 was `8b50cbbc564488bfaa14744ed80449e7d8da34a8ea9974d7ddc9f64f1a4e53ec`. The local analysis verified the exit record, configuration, input manifest, scoped sources, nine catalogs and downloaded metrics. CPU audit `eviction-audit-20261227a` exited 0 after checking catalog entries including 1,683 archives. Reference hashes matched across all three arms in 561 blocks. FIFO and visual prediction hashes matched in all 376 common-prefix blocks including smoke and pilot. All 135 evaluation rollouts were included, with the six planned checks excluded.
+
+The [rollout table](04_rollouts.csv) uses metric suffixes for first frame through 48. Blank fields are inapplicable. The [write table](04_writes.csv) records the four overflows that affect measured predictions per bounded rollout. Each row gives the offered and evicted timestamps, resulting chronological bank and visual minimum distance where applicable.
+
+Reproduce the primary estimate from the repository root. Only the ten evaluation groups enter the bootstrap. Each draw retains all episodes of every sampled group, including multiplicity.
+
+```python
+import csv
+import numpy as np
+from collections import defaultdict
+
+pairs = defaultdict(dict)
+with open("docs/history_selection/04_rollouts.csv") as stream:
+    for row in csv.DictReader(stream):
+        key = row["group"], row["episode"], row["seed"]
+        pairs[key][row["arm"]] = float(row["mse33"])
+groups = defaultdict(list)
+for (group, episode, seed), values in pairs.items():
+    groups[group].append(values["visual"] - values["fifo"])
+assert len(groups) == 10 and len(pairs) == 45
+draws = np.random.default_rng(20261226).choice(sorted(groups), (10000, 10))
+means = [np.mean([x for g in draw for x in groups[g]]) for draw in draws]
+print(np.mean([x for xs in groups.values() for x in xs]), np.percentile(means, [2.5, 97.5]))
+```
 
 ## Design
 
