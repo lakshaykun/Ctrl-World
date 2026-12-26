@@ -1,6 +1,43 @@
 # Experiment 03 — Does an initial view prevent drift?
 
-**Running at startup check · `anchors-20261225a`.** No completed result yet. This manual history batch follows [Experiment 02](02_phhs_followup.md), where PHHS had 2.11% higher late-frame MSE than fixed history. Fixed history kept two copies of the initial observation and never repeated the latest generated endpoint. Both details could matter when predicted images accumulate errors.
+**Completed · `anchors-20261225a` · exit 0.** This manual history batch follows [Experiment 02](02_phhs_followup.md), where PHHS had 2.11% higher late-frame MSE than fixed history. Fixed history kept two copies of the initial observation and never repeated the latest generated endpoint. Both details could matter when predicted images accumulate errors.
+
+## Results
+
+**Two initial slots lowered late MSE by 1.38%** across the eight matched conditions, from 872.24 to 860.16. The paired difference was −12.07 (95% group bootstrap interval −27.63 to −1.10). Keep fixed history as the reference. Its mean was lowest, and anchored PHHS without repetition scored 9.03 higher than fixed (−1.00 to +20.31). The results support retaining the initial view in this replay setting. They leave open whether it slows drift or improves predictions earlier in the rollout.
+
+| History | Initial slots | Repeat current | MSE 1–48 | 29–48 | 33–48 |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Fixed | 2 | No | 627.61 | 846.96 | 852.92 |
+| Spaced | 0 | No | 632.09 | 856.27 | 862.47 |
+| Spaced | 0 | Yes | 640.54 | 875.83 | 884.81 |
+| Spaced | 2 | No | 629.65 | 850.56 | 856.45 |
+| Spaced | 2 | Yes | 631.01 | 854.17 | 859.64 |
+| PHHS | 0 | No | 633.56 | 859.79 | 866.87 |
+| PHHS | 0 | Yes | 637.30 | 868.06 | 874.80 |
+| PHHS | 2 | No | 631.70 | 855.51 | 861.95 |
+| PHHS | 2 | Yes | 631.71 | 856.16 | 862.61 |
+
+Seven groups improved. The median change was −2.29. Leaving out one group at a time gave means from −13.85 to −5.15, with the weakest gain when omitting 848e34bd. Seed-specific changes were −3.26 (17), −26.98 (29) and −5.98 (43). Ten groups provide limited precision.
+
+| Group hash prefix | Two minus zero, MSE 33–48 |
+| --- | ---: |
+| 0540865d | −0.80 |
+| 07ddfe76 | −3.76 |
+| 3c247aa8 | +2.41 |
+| 5075f023 | +3.94 |
+| 64b42f1c | +3.52 |
+| 67d9f163 | −19.15 |
+| 7aa922b1 | −19.88 |
+| 848e34bd | −74.40 |
+| c479410a | −11.78 |
+| cdc9308f | −0.82 |
+
+Repeating current raised late MSE by 8.53 (−18.19 to +34.41). Anchors helped more with repetition (spaced −25.17, PHHS −12.19) than without (−6.01 and −4.92). PHHS minus spaced was +4.40 without anchors or repetition, −10.01 with repetition alone, +5.50 with anchors alone and +2.97 with both. These secondary comparisons are exploratory.
+
+Anchors reduced late MSE by 6.48, 7.77 and 21.97 on cameras 0, 1 and 2. PSNR rose 0.073 dB and SSIM rose 0.0032. LPIPS fell 0.0012, temporal difference error fell 0.050 and flow difference fell 0.0105. Mean slot age increased by 6.17 frames. Mean rollout time increased by 0.09 seconds against roughly 99 seconds per rollout. Each full job reported 8,076 MiB peak.
+
+The [405 rollout rows](03_rollouts.csv) include all planned evaluation cells. Numeric metric suffixes give first frame through frame 48. Age averages the six slot ages at steps 8–11. Bootstrap draws used NumPy default_rng(20261225) with sorted group hashes and paired resampling of ten groups per draw. The 18 smoke and pilot checks were excluded as planned.
 
 ## Comparison fixed before launch
 
@@ -47,4 +84,4 @@ scripts/remote_run.sh --tmux --approved-expensive --gpu 0 24000 5 anchors-202612
 scripts/check_history.sh --batch anchors-20261225a --details
 ```
 
-Evidence root is `logs/lakshay-btp/anchors-20261225a/`. Reconcile run.json, exit-code, inputs, job catalogs and outputs before drawing conclusions.
+Evidence root is `logs/lakshay-btp/anchors-20261225a/`. The process exited 0 after 42,135 seconds with 2,823/2,823 units complete. Terminal status SHA-256 was `48ed42fad91bc28b648991f41f03856cd4c4de87451e91c9d755e4832e98ed25`. Local checks matched the recorded source and input digests, all 28 job catalogs and downloaded rollout metrics. The CPU audit `anchors-audit-20261226a` exited 0 after matching all 4,860 full archive checksums to their catalogs. All 540 episode, seed and step combinations had identical ground-truth array hashes across arms. History indices were chronological and causal. The eight variants matched the planned initial and current counts after accounting for padding. This verifies the recorded comparisons without claiming numerical reproducibility on rerun.
