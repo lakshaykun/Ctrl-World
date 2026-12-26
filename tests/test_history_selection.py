@@ -373,7 +373,9 @@ class HistoryTests(unittest.TestCase):
                 views = [torch.full((steps, 4, 24, 40), 99.0) for _ in range(3)]
                 for v in views:
                     v[0] = 0
-                return np.zeros((steps, 7)), None, None, views, "test", np.arange(start_idx, start_idx + steps)
+                poses = np.zeros((steps, 7))
+                poses[:, 0] = np.arange(steps)
+                return poses, None, None, views, "test", np.arange(start_idx, start_idx + steps)
 
             def forward_wm(self, cond, reference, current, his_cond, **kwargs):
                 self.seen.append(current.mean().item())
@@ -399,11 +401,14 @@ class HistoryTests(unittest.TestCase):
             with patch("eval.scripts.history_metrics.evaluate", return_value={}):
                 for method in ("fifo", "visual"):
                     fake.seen.clear()
-                    data = replay(fake, method, None, "test", 9, 17, Path(d))
-                    self.assertEqual(fake.seen, list(range(9)))
+                    data = replay(fake, method, None, "test", 12, 17, Path(d))
+                    self.assertEqual(fake.seen, list(range(12)))
                     h = data["history"]
                     self.assertEqual(h[7]["times"], [4, 8, 12, 16, 20, 24])
-                    self.assertEqual(h[8]["times"], h[7]["write"]["retained"])
+                    for previous, read in zip(h[7:], h[8:]):
+                        self.assertEqual(read["times"], previous["write"]["retained"])
+                        self.assertEqual(read["indices"], [t // 4 for t in read["times"]])
+                        self.assertEqual(read["pose_l2"], read["ages"])
                     self.assertEqual([i for i, row in enumerate(h) if "prefix" in row],
                                      list(range(8)))
                 prefix = {}

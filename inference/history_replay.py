@@ -174,11 +174,11 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *,
                 detail["write"] = update_bank(bank, records[-1], method)
                 torch.cuda.synchronize()
                 detail["update_s"] = time.monotonic() - begin
-            indices = [x // 4 for x in times]
         diagnostics.append(
             dict(
                 step=step,
-                indices=indices,
+                # Keep local slots for pose lookup and log absolute endpoint IDs.
+                indices=[x // 4 for x in times] if bounded else indices,
                 times=times,
                 ages=[t - x for x in times],
                 unique=len(set(times)),

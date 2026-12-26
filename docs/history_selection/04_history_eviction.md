@@ -1,6 +1,6 @@
 # Experiment 04 — Which generated views should survive?
 
-**Launched, exploratory · `eviction-20261226a`.** The [specification](../../configs/experiments/history_eviction.json) reuses the [Experiment 03 cohort](03_history_anchors.md) after seeing its results. No fresh-group claim. Use 15 validation episodes in ten recording groups, seeds 17, 29 and 43, 12 interactions each. The inherited input digest is `1aba021ef2f56835d68dd1623ba2ef56b58e71ac9df233d64179aec9f139ac4c`. The same 469 files and five pinned model weights are checked at execution. No fitting or teacher import.
+**First attempt failed · corrected run planned as `eviction-20261226b`.** The [specification](../../configs/experiments/history_eviction.json) reuses the [Experiment 03 cohort](03_history_anchors.md) after seeing its results. No fresh-group claim. Use 15 validation episodes in ten recording groups, seeds 17, 29 and 43, 12 interactions each. The inherited input digest is `1aba021ef2f56835d68dd1623ba2ef56b58e71ac9df233d64179aec9f139ac4c`. The same 469 files and five pinned model weights are checked at execution. No fitting or teacher import.
 
 ## Design
 
@@ -33,3 +33,9 @@ The operator approved preview `d0b0ac428d61626a1611`, separately approved creati
 Submitted once on 2026-12-26 at 08:48:37 UTC (14:18:37 IST). Admission reported 48,317 MiB free and 0% utilization on GPU 0. The downloaded run.json matched commit `b3b83156c062b3da5ed4cad4af7cde3db6c8d986`, all 45 scoped hashes, command, GPU limits and output under `logs/lakshay-btp/eviction-20261226a/artifacts/`. Runtime versions include torch 2.7.1+cu128, diffusers 0.34.0 and transformers 4.57.6. The monitor observed PID 37790 in detached tmux.
 
 At 210 seconds the worker had matched the effective configuration and input digest, completed the five automated training-prefix checks and begun baseline smoke diffusion. No terminal result was available at that check.
+
+## Recovery after the FIFO pilot
+
+The first attempt exited 1 after 604 seconds. Terminal status SHA-256 was `6dd629d6607726ef3a3ba2e13fe934e204c3addf40c994cf2e95e2945ece5c3e`. All three smoke checks and the baseline pilot completed. The FIFO pilot failed in pose diagnostics because the code used absolute endpoint IDs to index the bounded bank. No evaluation rollouts started.
+
+The correction keeps local slots for pose lookup and emits absolute IDs only in the diagnostic output. A 12-step regression reproduced the error and now passes for FIFO and visual with time-varying poses. The changed source requires a fresh batch with all 141 rollouts. Preserve the original evidence. The cohort, seeds, policies and limits are unchanged. CPU preflight `eviction-inputs-20261226b` matched all 469 files.
