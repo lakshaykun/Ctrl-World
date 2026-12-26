@@ -1,6 +1,6 @@
 # Experiment 04 — Which generated views should survive?
 
-**First attempt failed · corrected run planned as `eviction-20261226b`.** The [specification](../../configs/experiments/history_eviction.json) reuses the [Experiment 03 cohort](03_history_anchors.md) after seeing its results. No fresh-group claim. Use 15 validation episodes in ten recording groups, seeds 17, 29 and 43, 12 interactions each. The inherited input digest is `1aba021ef2f56835d68dd1623ba2ef56b58e71ac9df233d64179aec9f139ac4c`. The same 469 files and five pinned model weights are checked at execution. No fitting or teacher import.
+**Full evaluation started · corrected run `eviction-20261226b`.** The [specification](../../configs/experiments/history_eviction.json) reuses the [Experiment 03 cohort](03_history_anchors.md) after seeing its results. No fresh-group claim. Use 15 validation episodes in ten recording groups, seeds 17, 29 and 43, 12 interactions each. The inherited input digest is `1aba021ef2f56835d68dd1623ba2ef56b58e71ac9df233d64179aec9f139ac4c`. The same 469 files and five pinned model weights are checked at execution. No fitting or teacher import.
 
 ## Design
 
@@ -39,3 +39,14 @@ At 210 seconds the worker had matched the effective configuration and input dige
 The first attempt exited 1 after 604 seconds. Terminal status SHA-256 was `6dd629d6607726ef3a3ba2e13fe934e204c3addf40c994cf2e95e2945ece5c3e`. All three smoke checks and the baseline pilot completed. The FIFO pilot failed in pose diagnostics because the code used absolute endpoint IDs to index the bounded bank. No evaluation rollouts started.
 
 The correction keeps local slots for pose lookup and emits absolute IDs only in the diagnostic output. A 12-step regression reproduced the error and now passes for FIFO and visual with time-varying poses. The changed source requires a fresh batch with all 141 rollouts. Preserve the original evidence. The cohort, seeds, policies and limits are unchanged. CPU preflight `eviction-inputs-20261226b` matched all 469 files.
+
+The operator approved sync review `cc7f49cd865c48bbdcdf` and separately approved the fresh GPU command below. The repeated preview matched. Verification `b80462500c3ee4d5df02` found no differences across 45 sources. Local checks passed with 107 tests, one CUDA skip and clean shell syntax.
+
+Submitted once at 11:34:04 UTC on December 26 (17:04:04 IST). Admission reported 48,328 MiB free and 0% utilization on GPU 0. The downloaded run.json matched commit `8e683f479c1b55eb853ea6d31c307b31af824d75`, all scoped hashes, command, output path and GPU limits. The recorded versions were torch 2.7.1+cu128, diffusers 0.34.0 and transformers 4.57.6. The first command records the launch. Use the second to check progress.
+
+```bash
+scripts/remote_run.sh --tmux --approved-expensive --gpu 0 24000 5 eviction-20261226b -- python -B -m scripts.experiments.history_batch --eviction-study --execute --source-id 959558d5a36eb00ba1f2a966b46b3193e0f8fd07781f66030153561cac1ad61f
+scripts/check_history.sh --batch eviction-20261226b --details
+```
+
+At 735 seconds all three smoke checks and all three pilots were marked complete. Both bounded policies reached step 12 and the common-prefix check passed. Full baseline evaluation was running. No terminal exit status or final comparisons were available.
