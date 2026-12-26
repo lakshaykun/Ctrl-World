@@ -33,6 +33,19 @@ class Batch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "recording group"):
             plan(cfg)
 
+    def test_eviction_plan(self):
+        from scripts.experiments.history_batch import EVICTION_SPEC, configuration, sources
+
+        cfg = configuration(EVICTION_SPEC)
+        jobs = plan(cfg)["jobs"]
+        self.assertEqual(sum(j["total"] for j in jobs.values()), 141)
+        self.assertFalse(any(k.startswith("fit-") for k in jobs))
+        self.assertIn("full-fifo", jobs["full-visual"]["dependencies"])
+        self.assertIn(str(EVICTION_SPEC), sources(EVICTION_SPEC))
+        cfg["cache_prefix"] = True
+        with self.assertRaisesRegex(ValueError, "uncached"):
+            plan(cfg)
+
     def test_anchor_plan(self):
         from scripts.experiments.history_batch import (
             ANCHOR_SPEC, PHHS_SPEC, configuration, sources,
@@ -228,6 +241,44 @@ class HistoryTests(unittest.TestCase):
                 self.assertEqual(conditions[:6, 0].tolist(), indices)
                 self.assertTrue(all(max(row["ids"]) < n-1 for row in info.get("trace", [])))
 
+    def test_eviction(self):
+        from models.memory.history_selection.replay import Boundary, update_bank
+
+        def entry(i, z):
+            return Boundary(i * 4, z, torch.zeros(7))
+
+        zero = torch.zeros(1, 4, 72, 40)
+        for method in ("fifo", "temporal", "visual"):
+            bank = []
+            for i in range(1, 12):
+                detail = update_bank(bank, entry(i, zero), method)
+            self.assertEqual(detail["retained"], list(range(24, 45, 4)))
+        with self.assertRaisesRegex(ValueError, "nonfinite"):
+            update_bank(bank, entry(12, zero + float("nan")), "visual")
+        torch.manual_seed(7)
+        bank = [entry(i, torch.randn_like(zero)) for i in range(1, 7)]
+        detail = update_bank(bank, entry(7, bank[3].latent), "visual")
+        self.assertEqual(detail["pair"], [16, 28])
+        self.assertEqual(detail["evicted"], 16)
+        self.assertEqual(detail["retained"], [4, 8, 12, 20, 24, 28])
+
+    def test_eviction_training_audit(self):
+        import numpy as np
+        from unittest.mock import Mock, patch
+        from inference.history_replay import audit_eviction
+
+        model = Mock()
+        model.get_traj_info.return_value = (
+            np.zeros((37, 7)), None, np.zeros((3, 37, 2, 2, 3), dtype=np.uint8),
+            [torch.zeros(37, 4, 24, 40)] * 3, "test", np.arange(37),
+        )
+        scores = [{"lpips": i // 15} for i in range(45)]
+        with patch("eval.scripts.history_metrics.lpips_model", return_value=(model, None)), \
+             patch("eval.scripts.metrics.perceptual_metrics.compute_lpips", return_value=scores):
+            audit = audit_eviction(model, "5121", 17)
+        self.assertEqual(audit["visual"][-1]["lpips_diversity"], [0, 1, 2])
+        self.assertEqual(audit["temporal"][-1]["retained"], [16, 20, 24, 28, 32, 36])
+
     def test_alignment(self):
         from models.memory.history_selection.replay import choose, pack, slots, context
 
@@ -346,6 +397,15 @@ class HistoryTests(unittest.TestCase):
             )
 
             with patch("eval.scripts.history_metrics.evaluate", return_value={}):
+                for method in ("fifo", "visual"):
+                    fake.seen.clear()
+                    data = replay(fake, method, None, "test", 9, 17, Path(d))
+                    self.assertEqual(fake.seen, list(range(9)))
+                    h = data["history"]
+                    self.assertEqual(h[7]["times"], [4, 8, 12, 16, 20, 24])
+                    self.assertEqual(h[8]["times"], h[7]["write"]["retained"])
+                    self.assertEqual([i for i, row in enumerate(h) if "prefix" in row],
+                                     list(range(8)))
                 prefix = {}
                 fake.seen.clear()
                 replay(fake, "recent", None, "test", 8, 17, Path(d), prefix_cache=prefix)

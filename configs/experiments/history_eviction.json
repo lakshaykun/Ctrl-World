@@ -1,0 +1,19 @@
+{
+  "batch": "eviction-20261226a",
+  "anchor_spec_sha256": "906b95f63a172e4d2377b0270c37723b08fe33c0fdd6f8822721ddcaca0c986c",
+  "methods": {
+    "baseline": 0,
+    "fifo": 0,
+    "visual": 0
+  },
+  "audit_ids": [
+    "5121",
+    "2714",
+    "13822",
+    "11168",
+    "13420"
+  ],
+  "audit_seed": 17,
+  "bootstrap_seed": 20261226,
+  "max_hours": 8
+}

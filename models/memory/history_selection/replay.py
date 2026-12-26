@@ -147,3 +147,39 @@ def pack(records: list[Boundary], indices: list[int], plan: Tensor):
         torch.cat([r.latent for r in selected]).unsqueeze(0),
         torch.cat([torch.stack([r.pose for r in selected]), plan]).cpu().numpy(),
     )
+
+
+def update_bank(bank: list[Boundary], incoming: Boundary, policy: str) -> dict:
+    """Offer one outgoing endpoint. Keep at most six, oldest first."""
+    if policy not in {"fifo", "temporal", "visual"}:
+        raise ValueError("unknown eviction policy")
+    if incoming.time <= 0 or (bank and incoming.time <= bank[-1].time):
+        raise ValueError("expected a new positive timestamp")
+    entries = [*bank, incoming]
+    images = torch.cat([r.latent for r in entries]).float()
+    if not torch.isfinite(images).all():
+        raise ValueError("nonfinite bank latent")
+    times = [r.time for r in entries]
+    detail = {}
+    if len(entries) > BUDGET:
+        if policy == "visual":
+            # Channels precede the three stacked 2x2 camera grids.
+            z = torch.nn.functional.adaptive_avg_pool2d(images, (6, 2))
+            z = z.reshape(len(entries), 4, 3, 4).transpose(1, 2).flatten(2)
+            unit = torch.nn.functional.normalize(z, dim=-1, eps=1e-8)
+            zero = (z == 0).all(-1)
+            cosine = (unit[:, None] * unit[None]).sum(-1).clamp(-1, 1)
+            distance = ((1 - cosine) / 2).masked_fill(zero[:, None] & zero[None], 0)
+            distances = distance.mean(-1).tolist()
+        if policy == "fifo":
+            victim = 0
+        else:
+            gap, victim, other = min(
+                (distances[i][j] if policy == "visual" else times[j] - times[i], i, j)
+                for i in range(len(entries)) for j in range(i + 1, len(entries))
+            )
+            detail.update(pair=[times[victim], times[other]], distance=gap)
+        detail["evicted"] = entries.pop(victim).time
+    bank[:] = entries
+    detail["retained"] = [r.time for r in bank]
+    return detail

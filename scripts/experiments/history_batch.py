@@ -13,6 +13,8 @@ import traceback
 SPEC = Path("configs/experiments/history_selection.json")
 PHHS_SPEC = Path("configs/experiments/phhs_followup.json")
 ANCHOR_SPEC = Path("configs/experiments/history_anchors.json")
+EVICTION_SPEC = Path("configs/experiments/history_eviction.json")
+EVICTION_ARMS = {"fifo", "visual"}
 ANCHOR_ARMS = {
     f"{rule}_{anchors}_{endpoint}": (rule, dict(anchors=anchors, repeat_current=endpoint == "repeat"))
     for rule in ("spaced", "phhs")
@@ -33,7 +35,9 @@ def digest(path):
 
 def sources(spec=SPEC):
     names = [str(spec), "scripts/__init__.py", "scripts/experiments/history_batch.py"]
-    if spec == ANCHOR_SPEC:
+    if spec == EVICTION_SPEC:
+        names.append(str(ANCHOR_SPEC))
+    if spec in (ANCHOR_SPEC, EVICTION_SPEC):
         names.append(str(PHHS_SPEC))
     for package, modules in {
         "configs": "world_model",
@@ -63,6 +67,10 @@ def write(path, data):
 
 def configuration(spec: Path) -> dict:
     cfg = json.loads(spec.read_text())
+    if spec == EVICTION_SPEC:
+        if digest(ANCHOR_SPEC) != cfg["anchor_spec_sha256"]:
+            raise ValueError("eviction cohort specification changed")
+        return {**configuration(ANCHOR_SPEC), **cfg}
     if spec != ANCHOR_SPEC:
         return cfg
     # Keep the fit, smoke, pilot and model settings identical to Experiment 02.
@@ -83,7 +91,14 @@ def plan(cfg):
     if cfg["dataset"] != "dataset_example/droid":
         raise ValueError("only the registered DROID replay is supported")
     study = "parent_spec_sha256" in cfg
-    if study:
+    eviction = "anchor_spec_sha256" in cfg
+    controls = CONTROLS | EVICTION_ARMS if eviction else CONTROLS
+    if eviction:
+        if (list(cfg["methods"]) != ["baseline", "fifo", "visual"]
+                or cfg["cache_prefix"] or min(cfg[k]["steps"] for k in STAGES) < 9
+                or not cfg["audit_ids"] or not set(cfg["audit_ids"]) <= set(cfg["fit"]["ids"])):
+            raise ValueError("require ordered uncached eviction arms and training audit")
+    elif study:
         if set(cfg["methods"]) != {"baseline", *ANCHOR_ARMS} or cfg["cache_prefix"]:
             raise ValueError("require baseline and eight uncached anchor conditions")
     elif (
@@ -146,6 +161,8 @@ def plan(cfg):
         ):
             raise ValueError("invalid or overlapping episodes")
         seen.update(ids)
+        if eviction and stage == "fit":
+            continue
         methods = {"phhs": 0} if study and stage == "fit" else cfg["methods"]
         for method, priority in methods.items():
             rule, _ = ANCHOR_ARMS.get(method, (method, None))
@@ -156,12 +173,16 @@ def plan(cfg):
                 deps = ["smoke-baseline"]
             elif stage == "smoke" and method != "baseline":
                 deps = ["smoke-baseline"]
-                if rule not in CONTROLS:
+                if rule not in controls:
                     deps.append("fit-" + rule)
             elif stage != "smoke":
                 deps = [STAGES[STAGES.index(stage) - 1] + "-" + method]
                 if method != "baseline":
                     deps.append(stage + "-baseline")
+            if eviction and method == "baseline" and stage in ("pilot", "full"):
+                deps.append(STAGES[STAGES.index(stage) - 1] + "-visual")
+            if eviction and method == "visual":
+                deps.append(stage + "-fifo")
             key = stage + "-" + method
             jobs[key] = dict(
                 method=method,
@@ -476,6 +497,14 @@ def run(state, out, expected_source, resume, spec=SPEC):
                 if not resources(dict(stage="unit")):
                     raise RuntimeError("time or disk budget exhausted")
 
+            if spec == EVICTION_SPEC and key == "smoke-baseline":
+                from inference.history_replay import audit_eviction
+
+                for identity in cfg["audit_ids"]:
+                    audit = audit_eviction(model, identity, cfg["audit_seed"])
+                    write(dest / f"audit-{identity}.json", audit)
+                    progress(0)
+
             if job["stage"] == "fit":
                 options = {}
                 if method == "phhs" and group.get("cache_teacher"):
@@ -522,6 +551,12 @@ def run(state, out, expected_source, resume, spec=SPEC):
                             matched=matched,
                             prefix_cache=prefix_cache if job["stage"] == "full" else None,
                         )
+                        if spec == EVICTION_SPEC and method == "visual":
+                            fifo = out / (job["stage"] + "-fifo") / folder.name / "metrics.json"
+                            prior = json.loads(fifo.read_text())["history"]
+                            if any(data["history"][i]["prefix"] != prior[i]["prefix"]
+                                   for i in range(8)):
+                                raise ValueError("eviction arms diverged before frame 33")
                         if prefix_cache is not None and job["stage"] == "full":
                             hits = sum(h["prefix_cache_hit"] for h in data["history"])
                             job["prefix_hits"] = job.get("prefix_hits", 0) + hits
@@ -564,6 +599,8 @@ if __name__ == "__main__":
     parser.add_argument("--sources", action="store_true")
     parser.add_argument("--resume-status-sha256")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--eviction-study", action="store_true",
+                      help="Compare bounded endpoint banks on the Experiment 03 cohort")
     mode.add_argument("--anchor-study", action="store_true",
                       help="Compare matched initial and current history slots")
     mode.add_argument("--phhs-followup", action="store_true",
@@ -572,6 +609,8 @@ if __name__ == "__main__":
     spec = PHHS_SPEC if args.phhs_followup else SPEC
     if args.anchor_study:
         spec = ANCHOR_SPEC
+    if args.eviction_study:
+        spec = EVICTION_SPEC
     state = plan(configuration(spec))
     if args.sources:
         print(*sources(spec), sep="\n")

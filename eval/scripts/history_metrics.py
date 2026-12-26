@@ -29,7 +29,7 @@ def lpips_model():
     return load_local_lpips("alex", weights, "cpu")
 
 
-def evaluate(out: Path, steps: int) -> dict:
+def evaluate(out: Path, steps: int, *, banks=None) -> dict:
     refs, preds = [], []
     for i in range(steps):
         with np.load(
@@ -43,6 +43,9 @@ def evaluate(out: Path, steps: int) -> dict:
                     raise ValueError("bad decoded output")
                 store.append(x[:, 1:])
     gt, pred = np.concatenate(refs, 1), np.concatenate(preds, 1)
+    if banks is not None:
+        for read in banks[8:]:
+            read["lpips_diversity"] = bank_diversity(pred, [t - 1 for t in read["times"]])
     rows = compute_pixel_metrics(gt, pred, out.name)
     if len(rows) != 12 * steps:
         raise ValueError("missing camera frames")
@@ -81,3 +84,21 @@ def evaluate(out: Path, steps: int) -> dict:
             for k in ("mse", "psnr", "ssim")
         },
     )
+
+
+def bank_diversity(rgb: np.ndarray, times: list[int]) -> list[float]:
+    """Per-camera mean pairwise LPIPS on six retained endpoint images."""
+    from itertools import combinations
+    from eval.scripts.metrics.perceptual_metrics import compute_lpips
+
+    if len(set(times)) != 6 or min(times) < 0 or max(times) >= rgb.shape[1]:
+        raise ValueError("expected six distinct available images")
+    model, error = lpips_model()
+    if model is None:
+        raise ValueError(f"bank diversity requires LPIPS: {error}")
+    left, right = zip(*combinations(times, 2))
+    rows = compute_lpips(model, rgb[:, left], rgb[:, right], "bank", batch_size=4)
+    scores = np.array([r["lpips"] for r in rows]).reshape(3, 15)
+    if not np.isfinite(scores).all():
+        raise ValueError("invalid bank LPIPS")
+    return scores.mean(axis=1).tolist()

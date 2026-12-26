@@ -38,3 +38,7 @@ The [PHHS follow-up](02_phhs_followup.md) adds a six-slot evenly spaced control,
 ## Experiment 03
 
 The [anchor study](03_history_anchors.md) compares explicit initial-frame slots and current-endpoint repetition under matched PHHS and evenly spaced selection. It uses the same training examples and verified teacher losses as Experiment 02, with separate evaluation groups and independent rollouts.
+
+## Experiment 04
+
+The [endpoint eviction study](04_history_eviction.md) keeps six strictly past generated observations, comparing FIFO and pooled visual diversity on the reused Experiment 03 cohort. The fixed-history arm remains available as a reference.

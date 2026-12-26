@@ -13,6 +13,7 @@ from models.memory.history_selection.replay import (
     context,
     pack,
     slots,
+    update_bank,
 )
 
 
@@ -105,21 +106,28 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *,
 
     poses, views, text = episode(model, "val", identity, steps, seed)
     records = [boundary(0, [v[0] for v in views], poses[0])]
+    bounded = method in {"fifo", "visual"}
+    bank = []
     diagnostics = []
     for step in range(steps):
         t = 4 * step
         plan = poses[t : t + 5]
         torch.cuda.synchronize()
         start = time.monotonic()
-        ctx = context(records, plan)
-        if matched is not None:
+        if bounded:
+            records = [records[0], *bank, records[-1]]
+            indices = [0] * (6 - len(bank)) + list(range(1, len(bank) + 1))
+            detail = dict(order=[r.time // 4 for r in bank])
+            if not torch.equal(records[-1].pose, plan[0]):
+                raise ValueError("current pose mismatch")
+        elif matched is not None:
             indices, detail = choose_matched(
-                method, ctx, seed * 1000 + step, selector, **matched
+                method, context(records, plan), seed * 1000 + step, selector, **matched
             )
         else:
             indices, detail = choose(
                 method,
-                ctx,
+                context(records, plan),
                 seed * 1000 + step,
                 selector,
                 predictor(model, records, plan, text) if method == "ahsl" else None,
@@ -150,6 +158,23 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *,
             endpoint = z[:, -1]
         torch.cuda.synchronize()
         times = [records[i].time for i in indices]
+        if bounded:
+            if step < 8:
+                detail["prefix"] = tensor_digest(
+                    torch.as_tensor(cond), current, history, *reference,
+                    torch.as_tensor(pred), endpoint,
+                )
+            # Logical tensor payload, excluding temporaries and allocator overhead.
+            detail["retained_bytes"] = [
+                sum(x.numel() * x.element_size() for x in (r.latent, r.pose))
+                for r in records
+            ]
+            if t:
+                begin = time.monotonic()
+                detail["write"] = update_bank(bank, records[-1], method)
+                torch.cuda.synchronize()
+                detail["update_s"] = time.monotonic() - begin
+            indices = [x // 4 for x in times]
         diagnostics.append(
             dict(
                 step=step,
@@ -183,5 +208,37 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *,
                 archive = target.getvalue()
                 path.write_bytes(archive)
                 prefix_cache[key] = archive, endpoint.detach().to("cpu", copy=True)
-        records.append(boundary(t + 4, endpoint, plan[-1]))
-    return dict(history=diagnostics, **evaluate(out, steps))
+        if bounded:
+            records = [records[0], boundary(t + 4, endpoint, plan[-1])]
+        else:
+            records.append(boundary(t + 4, endpoint, plan[-1]))
+    metrics = evaluate(out, steps, banks=diagnostics) if bounded else evaluate(out, steps)
+    return dict(history=diagnostics, **metrics)
+
+
+@torch.no_grad()
+def audit_eviction(model, identity: str, seed: int) -> dict:
+    """Compare writes on identical encoded training views before generation."""
+    from eval.scripts.history_metrics import bank_diversity
+
+    torch.manual_seed(seed)
+    poses, _, rgb, views, _, times = model.get_traj_info(
+        identity, start_idx=0, steps=37, split="train"
+    )
+    if not np.array_equal(times, np.arange(37)):
+        raise ValueError("expected consecutive training frames")
+    result = {}
+    for method in ("fifo", "temporal", "visual"):
+        bank = []
+        writes = []
+        for t in range(4, 37, 4):
+            entry = boundary(t, [v[t] for v in views], torch.as_tensor(poses[t]))
+            write = update_bank(bank, entry, method)
+            if "evicted" in write:
+                write["lpips_diversity"] = bank_diversity(np.asarray(rgb), write["retained"])
+            writes.append(write)
+        result[method] = writes
+    for fifo, temporal in zip(result["fifo"], result["temporal"]):
+        if fifo["retained"] != temporal["retained"]:
+            raise ValueError("uniform gaps should reproduce FIFO")
+    return result
