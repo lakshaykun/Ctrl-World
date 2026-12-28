@@ -10,6 +10,8 @@ from models.memory.history_selection.replay import (
     Boundary,
     choose,
     choose_matched,
+    clip_frame,
+    choose_clip,
     context,
     pack,
     slots,
@@ -101,11 +103,13 @@ def tensor_digest(*values: torch.Tensor) -> str:
 
 @torch.no_grad()
 def replay(model, method, selector, identity, steps, seed, out: Path, *,
-           prefix_cache=None, matched=None):
+           prefix_cache=None, matched=None, clip_k=None, verify_clip=False):
     from eval.scripts.history_metrics import evaluate
 
     poses, views, text = episode(model, "val", identity, steps, seed)
     records = [boundary(0, [v[0] for v in views], poses[0])]
+    dense = records.copy()
+    embeddings = []
     bounded = method in {"fifo", "visual"}
     bank = []
     diagnostics = []
@@ -114,7 +118,15 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *,
         plan = poses[t : t + 5]
         torch.cuda.synchronize()
         start = time.monotonic()
-        if bounded:
+        active = clip_k is not None and t >= 12
+        if active:
+            for frame in dense[len(embeddings):]:
+                embeddings.append(clip_frame(model.model.pipeline, frame.latent))
+            indices, detail = choose_clip(
+                embeddings, clip_k, recent=method == "recent", policy=method,
+                seed=seed * 1000 + step,
+            )
+        elif bounded:
             records = [records[0], *bank, records[-1]]
             indices = [0] * (6 - len(bank)) + list(range(1, len(bank) + 1))
             detail = dict(order=[r.time // 4 for r in bank])
@@ -126,13 +138,14 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *,
             )
         else:
             indices, detail = choose(
-                method,
+                "baseline" if clip_k is not None else method,
                 context(records, plan),
                 seed * 1000 + step,
                 selector,
                 predictor(model, records, plan, text) if method == "ahsl" else None,
             )
-        history, cond = pack(records, indices, plan)
+        pool = dense if active else records
+        history, cond = pack(pool, indices, plan, slots_count=clip_k if active else 6)
         torch.cuda.synchronize()
         selected = time.monotonic()
         torch.manual_seed(seed * 1000 + step)
@@ -141,23 +154,35 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *,
         # Only the six-slot warm-up is shared, within this single frozen worker.
         key = None
         hit = False
-        if prefix_cache is not None and method in {"recent", "random", "spaced", "phhs"} and step <= 6:
+        dense_cache = clip_k is not None and step < 3
+        legacy_cache = clip_k is None and method in {"recent", "random", "spaced", "phhs"} and step <= 6
+        if prefix_cache is not None and (dense_cache or legacy_cache):
             key = (identity, seed, step, text, tuple(indices),
                    tensor_digest(torch.as_tensor(cond), current, history, *reference))
             hit = key in prefix_cache
         if hit:
-            archive, endpoint = prefix_cache[key]
-            endpoint = endpoint.to(current.device)
+            if dense_cache:
+                archive, block, ref_hash = prefix_cache[key]
+                z = block.to(current.device)
+                endpoint = z[:, -1]
+            else:
+                archive, endpoint = prefix_cache[key]
+                endpoint = endpoint.to(current.device)
         else:
             # References are only decoded after denoising.
             _, gt, pred, z = model.forward_wm(
-                cond, reference, current, his_cond=history, text=text, validate=True
+                cond, reference, current, his_cond=history, text=text, validate=True,
+                history_length=clip_k if active else None,
             )
             if not torch.isfinite(z).all():
                 raise ValueError("invalid diffusion output")
             endpoint = z[:, -1]
         torch.cuda.synchronize()
-        times = [records[i].time for i in indices]
+        if verify_clip:
+            detail["reference_hash"] = ref_hash if hit and dense_cache else tensor_digest(torch.as_tensor(gt))
+            if step < 3:
+                detail["warmup_hash"] = tensor_digest(current, z)
+        times = [pool[i].time for i in indices]
         if bounded:
             if step < 8:
                 detail["prefix"] = tensor_digest(
@@ -183,10 +208,10 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *,
                 ages=[t - x for x in times],
                 unique=len(set(times)),
                 sources=["initial" if i == 0 else "generated" for i in indices],
-                padding=0 if method == "baseline" else detail.get("warmup_slots", 6 - len(detail["order"])),
+                padding=0 if method == "baseline" or (clip_k is not None and not active) else detail.get("warmup_slots", 6 - len(detail["order"])),
                 diffusion_seed=seed * 1000 + step,
                 initial_slots=indices.count(0),
-                pose_l2=[float(torch.dist(records[i].pose, plan[0])) for i in indices],
+                pose_l2=[float(torch.dist(pool[i].pose, plan[0])) for i in indices],
                 selection_s=selected - start,
                 inference_s=time.monotonic() - selected,
                 **({"prefix_cache_hit": hit} if prefix_cache is not None else {}),
@@ -197,7 +222,7 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *,
         if hit:
             path.write_bytes(archive)
         else:
-            store = key is not None and method == "recent" and len(prefix_cache) < 700
+            store = key is not None and (dense_cache or method == "recent") and len(prefix_cache) < 700
             target = io.BytesIO() if store else path
             np.savez_compressed(
                 target, ground_truth=gt, prediction=pred, trajectory_id=identity,
@@ -207,11 +232,16 @@ def replay(model, method, selector, identity, steps, seed, out: Path, *,
             if store:
                 archive = target.getvalue()
                 path.write_bytes(archive)
-                prefix_cache[key] = archive, endpoint.detach().to("cpu", copy=True)
+                if dense_cache:
+                    prefix_cache[key] = archive, z.detach().to("cpu", copy=True), tensor_digest(torch.as_tensor(gt))
+                else:
+                    prefix_cache[key] = archive, endpoint.detach().to("cpu", copy=True)
         if bounded:
             records = [records[0], boundary(t + 4, endpoint, plan[-1])]
         else:
             records.append(boundary(t + 4, endpoint, plan[-1]))
+            if clip_k is not None:
+                dense.extend(boundary(t + j, z[:, j], plan[j]) for j in range(1, 5))
     metrics = evaluate(out, steps, banks=diagnostics) if bounded else evaluate(out, steps)
     return dict(history=diagnostics, **metrics)
 

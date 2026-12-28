@@ -102,3 +102,60 @@ def bank_diversity(rgb: np.ndarray, times: list[int]) -> list[float]:
     if not np.isfinite(scores).all():
         raise ValueError("invalid bank LPIPS")
     return scores.mean(axis=1).tolist()
+
+
+def clip_summary(out: Path, cfg: dict, *, controls=None) -> dict:
+    """Paired full-cohort MSE with equal recording weight and pointwise intervals."""
+    import json
+
+    full = cfg["full"]
+    groups = cfg["group_hashes"]
+    recordings = sorted({groups[i] for i in full["ids"]})
+    rng = np.random.default_rng(cfg["bootstrap_seed"])
+    draws = rng.integers(len(recordings), size=(10000, len(recordings)))
+    errors = {}
+    diversity = {}
+    methods = list(cfg["methods"])
+    if controls is not None:
+        methods.extend(["clip_7", "recent_7"])
+    for method in methods:
+        values = {g: [] for g in recordings}
+        pairs = {g: [] for g in recordings}
+        for identity in full["ids"]:
+            for seed in full["seeds"]:
+                path = out / f"full-{method}" / f"{identity}-{seed}" / "metrics.json"
+                if method in cfg["methods"]:
+                    data = json.loads(path.read_text())
+                else:
+                    data = controls[method, identity]
+                frames = [r["mse"] for r in data["frames"] if r["time"] > 12]
+                if len(frames) != (full["steps"] - 3) * 12 or not np.isfinite(frames).all():
+                    raise ValueError(f"incomplete CLIP evaluation in {path}")
+                values[groups[identity]].append(np.mean(frames))
+                pairs[groups[identity]].extend(
+                    r["pairwise"] for r in data["history"] if r.get("pairwise") is not None
+                )
+        errors[method] = np.array([np.mean(v) for v in values.values()])
+        diversity[method] = (float(np.mean([np.mean(v) for v in pairs.values()]))
+                             if all(pairs.values()) else None)
+
+    def difference(a, b):
+        delta = errors[a] - errors[b]
+        return dict(mean=float(delta.mean()),
+                    ci95=np.quantile(delta[draws].mean(axis=1), [.025, .975]).tolist())
+
+    if controls is not None:
+        if any(v is None or not np.isfinite(v) for v in diversity.values()):
+            raise ValueError("missing pairwise diagnostics")
+        return {m: dict(mse=float(errors[m].mean()), pairwise=diversity[m],
+                        minus_recent=difference(m, "recent_7"),
+                        minus_clip=difference(m, "clip_7")) for m in methods}
+
+    return {str(k): dict(
+        clip_mse=float(errors[f"clip_{k}"].mean()),
+        recent_mse=float(errors[f"recent_{k}"].mean()),
+        clip_minus_recent=difference(f"clip_{k}", f"recent_{k}"),
+        clip_minus_fixed=difference(f"clip_{k}", "baseline"),
+        clip_minus_k6=difference(f"clip_{k}", "clip_6"),
+        clip_pairwise=diversity[f"clip_{k}"], recent_pairwise=diversity[f"recent_{k}"],
+    ) for k in cfg["k_values"]}

@@ -1,0 +1,10 @@
+{
+  "batch": "diversity-droid-20261228a",
+  "clip_spec_sha256": "8d422379e6fa08ff66827259b57cbf384422210213b5d16c105d74b946b3c0be",
+  "control_status_sha256": "ca011ecffbee578183800baffcd044c693a568d647754b464eceaffba12abe38",
+  "k_values": [7],
+  "seed": 17,
+  "bootstrap_seed": 20261228,
+  "cache_prefix": true,
+  "max_hours": 4
+}

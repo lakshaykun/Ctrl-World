@@ -9,6 +9,32 @@ except ImportError:
 
 
 class Batch(unittest.TestCase):
+    def test_diversity_plan(self):
+        from scripts.experiments.history_batch import DIVERSITY_SPEC, configuration, sources
+
+        cfg = configuration(DIVERSITY_SPEC)
+        jobs = plan(cfg)["jobs"]
+        self.assertEqual(sum(j["total"] for j in jobs.values()), 85)
+        self.assertEqual(len(jobs["full-sample"]["dependencies"]), 5)
+        self.assertIn(str(DIVERSITY_SPEC), sources(DIVERSITY_SPEC))
+        cfg["full"]["seeds"].append(29)
+        with self.assertRaises(ValueError):
+            plan(cfg)
+
+    def test_clip_plan(self):
+        from scripts.experiments.history_batch import CLIP_SPEC, configuration
+
+        cfg = configuration(CLIP_SPEC)
+        jobs = plan(cfg)["jobs"]
+        self.assertEqual(len(jobs), 75)
+        self.assertEqual(len(jobs["pilot-baseline"]["dependencies"]), 25)
+        for k in range(1, 13):
+            for rule in ("clip", "recent"):
+                self.assertEqual(jobs[f"smoke-{rule}_{k}"]["dependencies"], ["smoke-baseline"])
+        cfg["k_values"].pop()
+        with self.assertRaises(ValueError):
+            plan(cfg)
+
     def test_phhs_followup(self):
         from scripts.experiments.history_batch import PHHS_SPEC, sources
 
@@ -278,6 +304,102 @@ class HistoryTests(unittest.TestCase):
             audit = audit_eviction(model, "5121", 17)
         self.assertEqual(audit["visual"][-1]["lpips_diversity"], [0, 1, 2])
         self.assertEqual(audit["temporal"][-1]["retained"], [16, 20, 24, 28, 32, 36])
+
+    def test_clip_views(self):
+        from types import SimpleNamespace
+        from models.memory.history_selection.replay import clip_frame
+
+        class Encoder(torch.nn.Linear):
+            def forward(self, pixels):
+                return SimpleNamespace(image_embeds=pixels[:, 0, 0])
+
+        def decode(x, num_frames):
+            self.assertEqual(num_frames, 1)
+            return SimpleNamespace(sample=x[:, :3])
+
+        def processor(images, **kwargs):
+            return SimpleNamespace(pixel_values=torch.stack([torch.tensor(i) for i in images]))
+
+        pipeline = SimpleNamespace(image_encoder=Encoder(3, 3), feature_extractor=processor,
+                                   vae=SimpleNamespace(config=SimpleNamespace(scaling_factor=1),
+                                                       decode=decode))
+        latent = torch.full((1, 4, 72, 40), -1.)
+        for camera in range(3):
+            latent[0, camera, 24*camera:24*(camera+1)] = 1
+        torch.testing.assert_close(clip_frame(pipeline, latent), torch.eye(3).flatten() / 3**0.5)
+
+    def test_diversity_selectors(self):
+        from itertools import combinations
+        from models.memory.history_selection.replay import choose_clip
+
+        frames = torch.nn.functional.normalize(torch.randn(13, 8))
+        def select(policy):
+            return choose_clip(list(frames), 7, policy=policy, seed=42)[0]
+        self.assertEqual(select("uniform"), [0, 2, 4, 6, 7, 9, 11])
+        self.assertEqual(select("anchored"), [0, 6, 7, 8, 9, 10, 11])
+        self.assertEqual(select("sample"), select("sample"))
+        self.assertEqual(select("similar"), sorted((frames[:-1] @ frames[-1]).topk(7).indices.tolist()))
+        distances = 1 - frames[:-1] @ frames[:-1].T
+        def score(ids):
+            return sum(float(distances[i, j]) for i, j in combinations(ids, 2))
+        self.assertAlmostEqual(score(select("diverse")), max(
+            score(ids) for ids in combinations(range(12), 7)), places=5)
+
+    def test_clip_order(self):
+        from models.memory.history_selection.replay import choose_clip
+
+        x, y = torch.eye(2)
+        frames = [y, -x, y, x]
+        indices, trace = choose_clip(frames, 2)
+        self.assertEqual(indices, [0, 1])
+        self.assertEqual(trace["distances"], [1, 2, 1])
+        self.assertEqual(trace["pairwise"], 1)
+        self.assertEqual(choose_clip(frames, 2, recent=True)[0], [1, 2])
+        with self.assertRaises(ValueError):
+            choose_clip(frames, 4)
+
+    def test_clip_dense_replay(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from inference.history_replay import replay
+
+        class Agent:
+            device = "cpu"
+            model = SimpleNamespace(pipeline=None)
+
+            def get_traj_info(self, identity, **kwargs):
+                poses = torch.arange(21.)[:, None].expand(-1, 7)
+                return poses, None, None, [torch.zeros(21, 4, 24, 40)] * 3, "", list(range(21))
+
+            def forward_wm(self, cond, reference, current, his_cond, history_length, **kwargs):
+                k = history_length or 6
+                assert his_cond.shape == (1, k, 4, 72, 40)
+                assert (his_cond[0, :, 0, 0, 0].numpy() == cond[:k, 0]).all()
+                z = torch.tensor(cond[k:, 0]).view(1, 5, 1, 1, 1).expand(3, 5, 4, 24, 40)
+                return None, z.numpy(), z.numpy(), z
+
+        with patch("torch.cuda.synchronize"), patch(
+            "inference.history_replay.clip_frame", return_value=torch.ones(1)
+        ), patch("eval.scripts.history_metrics.evaluate", return_value={}):
+            cache = {}
+            with tempfile.TemporaryDirectory() as folder:
+                def run(policy, memo):
+                    return replay(Agent(), policy, None, "1", 5, 17, Path(folder),
+                                  clip_k=7, prefix_cache=memo, verify_clip=True)["history"]
+                run("similar", cache)
+                cached = run("anchored", cache)
+                fresh = run("anchored", None)
+                self.assertEqual([r["prefix_cache_hit"] for r in cached], [True]*3 + [False]*2)
+                for a, b in zip(cached, fresh):
+                    for field in ("times", "reference_hash", "warmup_hash", "distances"):
+                        self.assertEqual(a.get(field), b.get(field))
+            for k in range(1, 13):
+                with tempfile.TemporaryDirectory() as folder:
+                    data = replay(Agent(), "clip", None, "1", 5, 17, Path(folder), clip_k=k)
+                self.assertEqual(data["history"][3]["times"], list(range(k)))
+                self.assertEqual(len(data["history"][4]["distances"]), 16)
 
     def test_alignment(self):
         from models.memory.history_selection.replay import choose, pack, slots, context

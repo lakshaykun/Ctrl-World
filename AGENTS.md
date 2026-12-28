@@ -10,6 +10,12 @@ Keep Codex, authentication, Git operations and edits on the laptop. Do not read 
 6. Treat every executable as an independent entry point. Use its actual CLI, a fresh run name and `{output}` or BTP_OUTPUT_DIR; never assume one training script or automatically append flags. Default to CPU. Use --approved-expensive and explicit --gpu thresholds only after approval. Record seeds and input versions, and compare run.json with approved source/config hashes.
 7. Inspect status and logs, fetch only requested results, diagnose locally, repeat from step 1. A missing exit code is not success.
 
+## GPU utilization
+
+- Aim to fully utilize the approved GPU by maximizing sustained training samples or completed rollouts per hour. Measure throughput, GPU activity and peak VRAM over representative work. Free VRAM alone does not indicate idle compute.
+- For large runs, use existing benchmarks or propose an approved pilot to compare batch sizes and identify data loading or inference bottlenecks. Choose the fastest verified configuration within approved resource limits, leaving memory headroom for peak demand.
+- Preserve the experiment settings, per-sample seeds and evaluation protocol. Verify output equivalence before adopting batching or caching. Never change an active run or launch extra workers without explicit approval.
+
 ## Architecture and reproducibility
 
 - Check [architecture](docs/ARCHITECTURE.md) and existing modules before creating files. Reuse maintained implementations; maintain one canonical location per implementation. Keep baseline and BTP changes distinguishable in documentation and tests.

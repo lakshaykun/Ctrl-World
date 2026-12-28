@@ -134,9 +134,9 @@ def choose_matched(method: str, ctx: History, seed: int, selector,
     return indices, detail
 
 
-def pack(records: list[Boundary], indices: list[int], plan: Tensor):
+def pack(records: list[Boundary], indices: list[int], plan: Tensor, *, slots_count: int = 6):
     if (
-        len(indices) != 6
+        len(indices) != slots_count
         or indices != sorted(indices)
         or indices[0] < 0
         or indices[-1] >= len(records)
@@ -183,3 +183,93 @@ def update_bank(bank: list[Boundary], incoming: Boundary, policy: str) -> dict:
     bank[:] = entries
     detail["retained"] = [r.time for r in bank]
     return detail
+
+
+def clip_frame(pipeline, latent: Tensor) -> Tensor:
+    """Decode three independent views and return a unit vector in R^(3D)."""
+    views = latent.reshape(4, 3, 24, 40).transpose(0, 1).contiguous()
+    rgb = pipeline.vae.decode(views / pipeline.vae.config.scaling_factor, num_frames=1).sample
+    images = (rgb.float() / 2 + 0.5).clamp(0, 1).permute(0, 2, 3, 1)
+    pixels = pipeline.feature_extractor(
+        images=list(images.cpu().numpy()), do_rescale=False, return_tensors="pt"
+    ).pixel_values
+    encoder = pipeline.image_encoder
+    features = encoder(pixels.to(next(encoder.parameters()))).image_embeds.float()
+    norms = features.norm(dim=1, keepdim=True)
+    if features.shape[0] != 3 or not torch.isfinite(norms).all() or (norms <= 0).any():
+        raise ValueError("invalid CLIP view embeddings")
+    return (features / norms).flatten() / 3**0.5
+
+
+def maximum_diversity(past: Tensor, k: int) -> list[int]:
+    """Exact maximum sum of pair distances, with a branch-and-bound search."""
+    import numpy as np
+
+    if not 1 <= k <= len(past):
+        raise ValueError("invalid subset size")
+    d = (1 - (past @ past.T).clamp(-1, 1)).double().cpu().numpy()
+    np.fill_diagonal(d, 0)
+    # A candidate can gain at most its largest r-1 pair distances from
+    # the other r-1 unchosen members. Each such edge is counted twice.
+    bounds = np.cumsum(np.sort(d)[:, ::-1], axis=1) * 0.5
+    best, solution = -1., []
+
+    def search(chosen, available, gains, score):
+        nonlocal best, solution
+        r = k - len(chosen)
+        if r == 1:
+            i = available[gains[available].argmax()]
+            if score + gains[i] > best:
+                best, solution = score + gains[i], sorted([*chosen, int(i)])
+            return
+        upper = gains[available] + bounds[available, r - 2]
+        order = np.argsort(-upper, kind="stable")
+        candidates = available[order]
+        upper = upper[order]
+        for j in range(len(candidates) - r + 1):
+            if score + upper[j:j+r].sum() <= best:
+                break
+            i = int(candidates[j])
+            search([*chosen, i], candidates[j+1:], gains + d[i], score + gains[i])
+
+    search([], np.arange(len(d)), np.zeros(len(d)), 0.)
+    return solution
+
+
+def choose_clip(embeddings: list[Tensor], k: int, *, recent: bool = False,
+                policy: str = "clip", seed: int = 0):
+    """Last entry is the query. Break exact ties by earliest timestamp."""
+    if not 1 <= k <= min(12, len(embeddings) - 1):
+        raise ValueError("need K in 1..12 and at least K past frames")
+    past = torch.stack(embeddings[:-1])
+    distances = (1 - (past @ embeddings[-1]).clamp(-1, 1)).tolist()
+    order = sorted(range(len(distances)), key=lambda i: -distances[i])
+    n = len(past)
+    selection = {}
+    if recent:
+        indices = list(range(n-k, n))
+    elif policy == "clip":
+        indices = sorted(order[:k])
+    elif policy == "similar":
+        order = sorted(range(n), key=distances.__getitem__)
+        indices = sorted(order[:k])
+    elif policy == "diverse":
+        indices = maximum_diversity(past, k)
+    elif policy == "uniform":
+        indices = [round(i * (n-1) / (k-1)) for i in range(k)] if k > 1 else [0]
+    elif policy == "sample":
+        indices = sorted(random.Random(seed).sample(range(n), k))
+        selection["selection_seed"] = seed
+    elif policy == "anchored":
+        indices = [0, *range(n-k+1, n)]
+    else:
+        raise ValueError(f"unknown CLIP history policy {policy}")
+    if policy not in {"clip", "similar"}:
+        order = indices
+
+    pairwise = None
+    if k > 1:
+        selected = past[indices]
+        i, j = torch.triu_indices(k, k, offset=1)
+        pairwise = float((1 - (selected @ selected.T).clamp(-1, 1))[i, j].mean())
+    return indices, dict(order=order, distances=distances, pairwise=pairwise, warmup_slots=0, **selection)

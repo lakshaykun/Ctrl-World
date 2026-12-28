@@ -14,6 +14,10 @@ SPEC = Path("configs/experiments/history_selection.json")
 PHHS_SPEC = Path("configs/experiments/phhs_followup.json")
 ANCHOR_SPEC = Path("configs/experiments/history_anchors.json")
 EVICTION_SPEC = Path("configs/experiments/history_eviction.json")
+CLIP_SPEC = Path("configs/experiments/history_clip.json")
+DIVERSITY_SPEC = Path("configs/experiments/history_diversity.json")
+DIVERSITY_ARMS = ("similar", "diverse", "uniform", "sample", "anchored")
+CLIP_ARMS = {f"{rule}_{k}": (rule, k) for k in range(1, 13) for rule in ("clip", "recent")}
 EVICTION_ARMS = {"fifo", "visual"}
 ANCHOR_ARMS = {
     f"{rule}_{anchors}_{endpoint}": (rule, dict(anchors=anchors, repeat_current=endpoint == "repeat"))
@@ -35,9 +39,11 @@ def digest(path):
 
 def sources(spec=SPEC):
     names = [str(spec), "scripts/__init__.py", "scripts/experiments/history_batch.py"]
-    if spec == EVICTION_SPEC:
+    if spec == DIVERSITY_SPEC:
+        return sorted([str(spec), *sources(CLIP_SPEC)])
+    if spec in (EVICTION_SPEC, CLIP_SPEC):
         names.append(str(ANCHOR_SPEC))
-    if spec in (ANCHOR_SPEC, EVICTION_SPEC):
+    if spec in (ANCHOR_SPEC, EVICTION_SPEC, CLIP_SPEC):
         names.append(str(PHHS_SPEC))
     for package, modules in {
         "configs": "world_model",
@@ -67,6 +73,18 @@ def write(path, data):
 
 def configuration(spec: Path) -> dict:
     cfg = json.loads(spec.read_text())
+    if spec == DIVERSITY_SPEC:
+        if digest(CLIP_SPEC) != cfg["clip_spec_sha256"]:
+            raise ValueError("CLIP control specification changed")
+        parent = configuration(CLIP_SPEC)
+        full = dict(parent["full"], seeds=[cfg["seed"]])
+        return {**parent, **cfg, "full": full, "methods": dict.fromkeys(DIVERSITY_ARMS, 0),
+                "control_batch": parent["batch"], "smoke": dict(parent["smoke"], steps=4)}
+    if spec == CLIP_SPEC:
+        if digest(ANCHOR_SPEC) != cfg["clip_parent_sha256"]:
+            raise ValueError("CLIP cohort specification changed")
+        return {**configuration(ANCHOR_SPEC), **cfg,
+                "methods": dict.fromkeys(["baseline", *CLIP_ARMS], 0)}
     if spec == EVICTION_SPEC:
         if digest(ANCHOR_SPEC) != cfg["anchor_spec_sha256"]:
             raise ValueError("eviction cohort specification changed")
@@ -93,7 +111,19 @@ def plan(cfg):
     study = "parent_spec_sha256" in cfg
     eviction = "anchor_spec_sha256" in cfg
     controls = CONTROLS | EVICTION_ARMS if eviction else CONTROLS
-    if eviction:
+    clip = "clip_parent_sha256" in cfg
+    diversity = "control_status_sha256" in cfg
+    if diversity:
+        if (cfg["k_values"] != [7] or tuple(cfg["methods"]) != DIVERSITY_ARMS
+                or not cfg["cache_prefix"] or cfg["full"]["seeds"] != [17]):
+            raise ValueError("require paired K=7 seed-17 screen")
+    elif clip:
+        if (cfg["k_values"] != list(range(1, 13)) or cfg["cache_prefix"]
+                or set(cfg["methods"]) != {"baseline", *CLIP_ARMS}
+                or min(cfg[k]["steps"] for k in STAGES) < 4):
+            raise ValueError("require uncached paired CLIP sweep after 12 frames")
+        controls = controls | CLIP_ARMS.keys()
+    elif eviction:
         if (list(cfg["methods"]) != ["baseline", "fifo", "visual"]
                 or cfg["cache_prefix"] or min(cfg[k]["steps"] for k in STAGES) < 9
                 or not cfg["audit_ids"] or not set(cfg["audit_ids"]) <= set(cfg["fit"]["ids"])):
@@ -161,7 +191,7 @@ def plan(cfg):
         ):
             raise ValueError("invalid or overlapping episodes")
         seen.update(ids)
-        if eviction and stage == "fit":
+        if (eviction or clip) and stage == "fit":
             continue
         methods = {"phhs": 0} if study and stage == "fit" else cfg["methods"]
         for method, priority in methods.items():
@@ -169,7 +199,11 @@ def plan(cfg):
             if stage == "fit" and method in CONTROLS:
                 continue
             deps = []
-            if stage == "fit":
+            if diversity:
+                if stage != "smoke":
+                    previous = STAGES[STAGES.index(stage) - 1]
+                    deps = [previous + "-" + arm for arm in DIVERSITY_ARMS]
+            elif stage == "fit":
                 deps = ["smoke-baseline"]
             elif stage == "smoke" and method != "baseline":
                 deps = ["smoke-baseline"]
@@ -183,6 +217,8 @@ def plan(cfg):
                 deps.append(STAGES[STAGES.index(stage) - 1] + "-visual")
             if eviction and method == "visual":
                 deps.append(stage + "-fifo")
+            if clip and stage != "smoke" and method == "baseline":
+                deps.extend(STAGES[STAGES.index(stage)-1] + "-" + arm for arm in CLIP_ARMS)
             key = stage + "-" + method
             jobs[key] = dict(
                 method=method,
@@ -372,6 +408,37 @@ def reuse(state, out, previous, expected):
         job.update(prior, reused_from=old["batch"])
 
 
+def diversity_controls(root: Path, cfg: dict) -> dict:
+    """Read only pinned JSON metrics for the two existing seed-matched controls."""
+    prior = root / cfg["control_batch"]
+    base = prior / "artifacts"
+
+    def checked(path, expected):
+        if path.resolve() != path.absolute() or path.stat().st_size > 2**21:
+            raise ValueError(f"unsafe control path: {path.name}")
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise ValueError(f"changed control data: {path.name}")
+        return json.loads(raw)
+
+    status = checked(base / "status.json", cfg["control_status_sha256"])
+    if ((prior / "exit-code").read_text().strip() != "0" or status["state"] != "COMPLETED"
+            or status["config"] != configuration(CLIP_SPEC) or status["input_id"] != cfg["input_id"]):
+        raise ValueError("incompatible or incomplete CLIP controls")
+    controls = {}
+    for arm in ("clip_7", "recent_7"):
+        name = "full-" + arm
+        folder = base / name
+        catalog = checked(folder / "artifacts.json", status["jobs"][name]["catalog_sha256"])
+        for identity in cfg["full"]["ids"]:
+            rel = f"{identity}-17/metrics.json"
+            data = checked(folder / rel, catalog[rel])
+            if (data["method"], data["trajectory"], data["seed"]) != (arm, identity, 17):
+                raise ValueError("mismatched control identity")
+            controls[arm, identity] = data
+    return controls
+
+
 def run(state, out, expected_source, resume, spec=SPEC):
     cfg = state["config"]
     run_info = json.loads((out.parent / "run.json").read_text())
@@ -408,6 +475,11 @@ def run(state, out, expected_source, resume, spec=SPEC):
     try:
         if shutil.disk_usage(out).free < cfg["reserve_gib"] * 2**30:
             raise ValueError("insufficient disk")
+        diversity = spec == DIVERSITY_SPEC
+        if diversity and resume:
+            raise ValueError("shared warm-up screening requires a fresh batch")
+        if diversity:
+            controls = diversity_controls(out.parent.parent, cfg)
         hashes = inputs(cfg)
         write(out / "inputs.json", hashes)
         state["input_id"] = source_id(hashes)
@@ -540,6 +612,9 @@ def run(state, out, expected_source, resume, spec=SPEC):
                         folder.mkdir()
                         started = time.monotonic()
                         rule, matched = ANCHOR_ARMS.get(method, (method, None))
+                        rule, clip_k = CLIP_ARMS.get(method, (rule, None))
+                        if diversity:
+                            clip_k = 7
                         data = replay(
                             model,
                             rule,
@@ -548,9 +623,27 @@ def run(state, out, expected_source, resume, spec=SPEC):
                             group["steps"],
                             seed,
                             folder,
-                            matched=matched,
-                            prefix_cache=prefix_cache if job["stage"] == "full" else None,
+                            matched=matched, clip_k=clip_k, verify_clip=spec in (CLIP_SPEC, DIVERSITY_SPEC),
+                            prefix_cache=prefix_cache if job["stage"] == "full" or diversity else None,
                         )
+                        if diversity:
+                            if method != DIVERSITY_ARMS[0] and not all(
+                                    h["prefix_cache_hit"] for h in data["history"][:3]):
+                                raise ValueError("warm-up inputs differ across policies")
+                            if job["stage"] == "full":
+                                for arm in ("clip_7", "recent_7"):
+                                    prior = controls[arm, identity]["history"]
+                                    for i, read in enumerate(data["history"]):
+                                        if (read["reference_hash"] != prior[i]["reference_hash"]
+                                                or read.get("warmup_hash") != prior[i].get("warmup_hash")):
+                                            raise ValueError("control reference or warm-up mismatch")
+                        elif clip_k is not None:
+                            fixed = out / (job["stage"] + "-baseline") / folder.name / "metrics.json"
+                            prior = json.loads(fixed.read_text())["history"]
+                            for i, read in enumerate(data["history"]):
+                                if (read["reference_hash"] != prior[i]["reference_hash"]
+                                        or (i < 3 and read["warmup_hash"] != prior[i]["warmup_hash"])):
+                                    raise ValueError("CLIP reference or common warm-up diverged")
                         if spec == EVICTION_SPEC and method == "visual":
                             fifo = out / (job["stage"] + "-fifo") / folder.name / "metrics.json"
                             prior = json.loads(fifo.read_text())["history"]
@@ -581,6 +674,13 @@ def run(state, out, expected_source, resume, spec=SPEC):
             )
 
         schedule(state, execute, save, resources)
+        if spec in (CLIP_SPEC, DIVERSITY_SPEC) and state["state"] == "COMPLETED":
+            from eval.scripts.history_metrics import clip_summary
+
+            if diversity:
+                write(out / "diversity_summary.json", clip_summary(out, cfg, controls=controls))
+            else:
+                write(out / "clip_summary.json", clip_summary(out, cfg))
     except BaseException as exc:
         state.update(state="FAILED", error=str(exc)[:400], ended=time.time())
         for j in state["jobs"].values():
@@ -599,6 +699,10 @@ if __name__ == "__main__":
     parser.add_argument("--sources", action="store_true")
     parser.add_argument("--resume-status-sha256")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--diversity-study", action="store_true",
+                      help="Screen seven K=7 rules with pinned CLIP controls")
+    mode.add_argument("--clip-study", action="store_true",
+                      help="Pair CLIP dissimilarity and recent history at K=1..12")
     mode.add_argument("--eviction-study", action="store_true",
                       help="Compare bounded endpoint banks on the Experiment 03 cohort")
     mode.add_argument("--anchor-study", action="store_true",
@@ -611,6 +715,10 @@ if __name__ == "__main__":
         spec = ANCHOR_SPEC
     if args.eviction_study:
         spec = EVICTION_SPEC
+    if args.clip_study:
+        spec = CLIP_SPEC
+    if args.diversity_study:
+        spec = DIVERSITY_SPEC
     state = plan(configuration(spec))
     if args.sources:
         print(*sources(spec), sep="\n")

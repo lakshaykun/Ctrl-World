@@ -183,7 +183,7 @@ class agent():
 
         return car_action, joint_pos, video_dict, video_latent, instruction, frames_ids
 
-    def forward_wm(self, action_cond, video_latent_true, video_latent_cond, his_cond=None, text=None, *, validate=False):
+    def forward_wm(self, action_cond, video_latent_true, video_latent_cond, his_cond=None, text=None, *, validate=False, history_length=None):
         args = self.args
         image_cond = video_latent_cond
 
@@ -191,7 +191,12 @@ class agent():
         action_cond = self.normalize_bound(action_cond, self.state_p01, self.state_p99, clip_min=-1, clip_max=1)
         action_cond = torch.tensor(action_cond).unsqueeze(0).to(self.device).to(self.dtype)
         assert image_cond.shape[1:] == (4, 72, 40)
-        assert action_cond.shape[1:] == (args.num_frames+args.num_history, args.action_dim)
+        length = args.num_history if history_length is None else history_length
+        if history_length is not None and (
+            not 1 <= length <= 12 or his_cond.shape != (1, length, 4, 72, 40)
+        ):
+            raise ValueError("incompatible variable history")
+        assert action_cond.shape[1:] == (args.num_frames+length, args.action_dim)
 
 
         # predict future frames
